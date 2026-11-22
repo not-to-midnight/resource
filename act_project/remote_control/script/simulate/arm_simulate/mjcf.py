@@ -4,7 +4,18 @@ import math
 import os
 import xml.etree.ElementTree as ET
 
-from .config import CUBE_INITIAL_POS, CUBE_INITIAL_SIZE_MM, JOINT_LIMIT
+from .config import (
+    CUBE_INITIAL_POS,
+    CUBE_INITIAL_SIZE_MM,
+    JOINT_LIMIT,
+    TERRAIN_PIT_DEPTH,
+    TERRAIN_PIT_MAX,
+    TERRAIN_PIT_MIN,
+    TERRAIN_PLATFORM_HALF_M,
+    TERRAIN_PLATFORMS,
+    WRIST_CAM_FOVY_DEG,
+    WRIST_CAM_POS,
+)
 
 
 def rpy_to_quat(roll: float, pitch: float, yaw: float):
@@ -69,12 +80,14 @@ def _emit_gripper(out: list, pad: str) -> None:
     )
     # 工具中心点：两指尖之间，IK 的末端目标就解到这里
     out.append(f'{pad}  <site name="tcp" pos="0 0 0.039" size="0.002" rgba="0 0 0 0"/>')
-    # 第一人称：挂在掌部侧后方（侧装+略微后移），前视+朝夹爪内倾，视场较宽，能看到手指
+    # 第一人称（eye-in-hand，侧装内视）：
+    # - 挂在 gripper_base body 上，pos 是夹爪局部系偏移（x=右，y=上，z=前/指尖方向）
+    # - pos / fovy 可在网页上在线调节（默认值见 config.WRIST_CAM_*）
     out.append(
-        f'{pad}  <camera name="wrist_cam" pos="0.045 0 -0.015" '
-        f'xyaxes="0.985 0 0.174 0 -1 0" fovy="85"/>'
+        f'{pad}  <camera name="wrist_cam" pos="{fmt(WRIST_CAM_POS)}" '
+        f'xyaxes="1 0 0 0 -1 0" fovy="{WRIST_CAM_FOVY_DEG:g}"/>'
     )
-    # 第三人称：与第一人称同方向（沿工具轴朝前），只是后退并偏到侧面，能看到夹爪本体
+    # 第三人称不动，保持原参数
     out.append(
         f'{pad}  <camera name="chase_cam" pos="0.055 -0.01 -0.23" '
         f'xyaxes="1 0 0 0 -1 0" fovy="60"/>'
@@ -85,7 +98,7 @@ def _emit_gripper(out: list, pad: str) -> None:
         )
         out.append(
             f'{pad}    <joint name="grip_{side}" type="slide" axis="0 {sign} 0" '
-            f'range="0 0.015" damping="0.3"/>'
+            f'range="0 0.020" damping="0.3"/>'
         )
         out.append(
             f'{pad}    <inertial pos="0 0 0" mass="0.02" diaginertia="1e-6 1e-6 1e-6"/>'
@@ -98,22 +111,64 @@ def _emit_gripper(out: list, pad: str) -> None:
     out.append(f'{pad}</body>')
 
 
-def build_mjcf(urdf_path: str, mesh_dir: str) -> str:
+def _emit_terrain(out: list) -> None:
+    """地面 + 台阶 + 方形坑。
+
+    地面用 4 块 box 拼出坑口（MuJoCo 不支持布尔挖洞），坑底单独一块，
+    这样 cube 的初始 z 可以是负值；台阶给 cube 提供不同的正高度。
+    """
+    GROUND_HALF = 3.0  # 地面外沿半边长
+    HZ = 0.10  # 地面厚度
+    PX0, PY0 = TERRAIN_PIT_MIN
+    PX1, PY1 = TERRAIN_PIT_MAX
+    G = GROUND_HALF
+    TILES = [
+        (-G, PX0, -G, G),  # 坑西
+        (PX0, G, PY1, G),  # 坑北
+        (PX0, G, -G, -PY1),  # 坑南
+        (PX1, G, -PY1, PY1),  # 坑东
+    ]
+    for i, (X0, X1, Y0, Y1) in enumerate(TILES):
+        out.append(
+            f'    <geom name="ground_{i}" type="box" '
+            f'size="{(X1 - X0) / 2:.6g} {(Y1 - Y0) / 2:.6g} {HZ:.6g}" '
+            f'pos="{(X0 + X1) / 2:.6g} {(Y0 + Y1) / 2:.6g} {-HZ:.6g}" '
+            f'rgba="0.55 0.58 0.62 1"/>'
+        )
+    out.append(
+        f'    <geom name="pit_floor" type="box" '
+        f'size="{(PX1 - PX0) / 2:.6g} {(PY1 - PY0) / 2:.6g} {HZ:.6g}" '
+        f'pos="{(PX0 + PX1) / 2:.6g} {(PY0 + PY1) / 2:.6g} {-TERRAIN_PIT_DEPTH - HZ:.6g}" '
+        f'rgba="0.42 0.45 0.49 1"/>'
+    )
+    for step in TERRAIN_PLATFORMS:
+        X, Y = step["pos"]
+        H = step["height"]
+        out.append(
+            f'    <geom name="{step["name"]}" type="box" '
+            f'size="{TERRAIN_PLATFORM_HALF_M:.6g} {TERRAIN_PLATFORM_HALF_M:.6g} {H / 2:.6g}" '
+            f'pos="{X:.6g} {Y:.6g} {H / 2:.6g}" rgba="0.62 0.66 0.70 1"/>'
+        )
+
+
+def build_mjcf(urdf_path: str, mesh_dir: str, cube_body_name: str = "cube") -> str:
     """把 mycobot 的 URDF 转成带地面、相机、位置执行器的 MJCF。"""
     links, joints, root_link = _parse_urdf(urdf_path, mesh_dir)
     out = ['<mujoco model="mycobot_280_pi">',
            '  <compiler angle="radian" autolimits="true"/>',
            '  <option timestep="0.002" integrator="implicitfast"/>',
            '  <visual><headlight ambient="0.35 0.35 0.35" diffuse="0.7 0.7 0.7"/>'
+           '  <map znear="0.001"/>'
            '  <quality shadowsize="8192"/>'
            '  <global offwidth="640" offheight="480"/></visual>',
            "  <asset>"]
     for name, (path, _, _) in links.items():
         out.append(f'    <mesh name="{name}" file="{path}"/>')
     out += ["  </asset>", "  <worldbody>",
-            '    <light pos="0.25 -0.25 1.4" dir="-0.18 0.18 -1" directional="true" castshadow="false"/>',
-            '    <geom name="floor" type="plane" size="6 6 0.02" rgba="0.55 0.58 0.62 1"/>',
-            f'    <body name="cube" pos="{fmt(CUBE_INITIAL_POS)}">',
+            '    <light pos="0.25 -0.25 1.4" dir="-0.18 0.18 -1" directional="true" castshadow="false"/>']
+    _emit_terrain(out)
+    out += [
+            f'    <body name="{cube_body_name}" pos="{fmt(CUBE_INITIAL_POS)}">',
             '      <freejoint/>',
             f'      <geom type="box" size="{fmt([CUBE_INITIAL_SIZE_MM / 2000.0] * 3)}" rgba="0.85 0.35 0.25 1"/>',
             '    </body>']
@@ -157,7 +212,7 @@ def build_mjcf(urdf_path: str, mesh_dir: str) -> str:
     for side in ("l", "r"):
         out.append(
             f'    <position name="act_grip_{side}" joint="grip_{side}" kp="1000" kv="20" '
-            f'ctrlrange="0 0.015"/>'
+            f'ctrlrange="0 0.020"/>'
         )
     out += ["  </actuator>", "</mujoco>"]
     return "\n".join(out)

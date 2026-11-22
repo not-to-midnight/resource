@@ -8,6 +8,8 @@
     .wrap { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
     img { border: 1px solid #444; max-width: 100%; }
     .panel { background: #1b1b1b; border: 1px solid #333; border-radius: 8px; padding: 16px; min-width: 240px; }
+    .panel.record-panel { width: 340px; min-width: 340px; }
+    .panels { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
     .panel h3 { margin: 0 0 12px; font-size: 15px; color: #9cdcfe; }
     .row { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid #2a2a2a; font-size: 14px; }
     .row span:last-child { font-family: monospace; color: #b5cea8; }
@@ -22,6 +24,16 @@
     .ikrow input[type=number] { width: 80px; background: #262626; color: #eee; border: 1px solid #444; border-radius: 4px; padding: 4px 6px; }
     button { background: #2d2d2d; color: #eee; border: 1px solid #444; border-radius: 5px; padding: 6px 12px; cursor: pointer; font-size: 13px; margin-top: 8px; }
     button:hover { background: #3a3a3a; }
+    input[type=file] { background: #262626; color: #b5cea8; border: 1px dashed #444; border-radius: 5px; padding: 4px 6px; margin-top: 8px; width: 100%; font-size: 12px; }
+    .recordlist { margin-top: 12px; max-height: 280px; overflow-y: auto; }
+    .recorditem { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px; border: 1px solid #2a2a2a; border-radius: 5px; margin-bottom: 6px; font-size: 12px; gap: 6px; }
+    .recorditem .id { font-family: monospace; color: #9cdcfe; }
+    .recorditem .meta { color: #b5cea8; white-space: nowrap; }
+    .recorditem button { margin-top: 0; padding: 3px 8px; font-size: 12px; }
+    .recorditem button.replay { background: #264d26; }
+    .recorditem button.replay:hover { background: #3a6b3a; }
+    .recorditem button.dl { background: #2d3a4d; }
+    .recorditem button.dl:hover { background: #3a4f6b; }
   </style>
 </head>
 <body>
@@ -29,19 +41,48 @@
     <div><h3 style="margin-top:0">固定视角</h3><img src="/stream"></div>
     <div><h3 style="margin-top:0">第一人称（腕部相机）</h3><img src="/stream_cam"></div>
     <div><h3 style="margin-top:0">第三人称（跟随夹爪）</h3><img src="/stream_chase"></div>
-    <div class="panel">
-      <h3>关节控制</h3>
-      <div id="sliders"></div>
-      <button onclick="resetJoints()">全部回零</button>
-      <h3 style="margin-top:18px">目标位姿（IK）</h3>
-      <div class="ikrow"><label>X</label><input id="px" type="number" step="0.01">米</div>
-      <div class="ikrow"><label>Y</label><input id="py" type="number" step="0.01">米</div>
-      <div class="ikrow"><label>Z</label><input id="pz" type="number" step="0.01">米</div>
-      <div class="ikrow"><label>夹爪</label><input id="pg" type="number" step="1">毫米</div>
-      <div class="ikrow"><label><input id="pdown" type="checkbox">姿态朝下</label></div>
-      <button onclick="startIK()">开始 IK</button>
-      <button onclick="goHome()">回到零位</button>
-      <div id="ikstat" class="muted"></div>
+    <div class="panels">
+      <div class="panel">
+        <h3>关节控制</h3>
+        <div id="sliders"></div>
+        <button onclick="resetJoints()">全部回零</button>
+      </div>
+      <div class="panel">
+        <h3>腕部相机（第一人称）</h3>
+        <div id="camsliders"></div>
+        <button onclick="resetCamera()">恢复默认</button>
+        <div id="camstat" class="muted"></div>
+      </div>
+      <div class="panel">
+        <h3>目标位姿（IK）</h3>
+        <div class="ikrow"><label>X</label><input id="px" type="number" step="0.01">米</div>
+        <div class="ikrow"><label>Y</label><input id="py" type="number" step="0.01">米</div>
+        <div class="ikrow"><label>Z</label><input id="pz" type="number" step="0.01">米</div>
+        <div class="ikrow"><label>Roll</label><input id="rot_r" type="number" step="1">度</div>
+        <div class="ikrow"><label>Pitch</label><input id="rot_p" type="number" step="1">度</div>
+        <div class="ikrow"><label>Yaw</label><input id="rot_y" type="number" step="1">度</div>
+        <div class="ikrow"><label>夹爪</label><input id="pg" type="number" step="1">毫米</div>
+        <div class="ikrow"><label><input id="prec" type="checkbox">录制 IK 过程</label></div>
+        <button onclick="startIK()">开始 IK</button>
+        <button onclick="goHome()">回到零位</button>
+        <div id="ikstat" class="muted"></div>
+        <h3 style="margin-top:18px">Cube 控制</h3>
+        <button onclick="randomizeCube()">随机化 Cube 位姿</button>
+        <button onclick="setIKTargetToCube()">IK 目标设为 Cube 位姿</button>
+        <div id="cubestat" class="muted"></div>
+        <h3 style="margin-top:18px">循环抓取</h3>
+        <div class="ikrow"><label>次数</label><input id="loopcount" type="number" min="1" step="1" value="5">次</div>
+        <button onclick="startLoop()">开始循环抓取</button>
+        <button onclick="stopLoop()">停止循环</button>
+        <div id="loopstat" class="muted"></div>
+      </div>
+      <div class="panel record-panel">
+        <h3>记录导入 / 复现</h3>
+        <input id="fileinput" type="file" accept=".json">
+        <button onclick="importPicked()">导入记录</button>
+        <button onclick="refreshRecords()">刷新列表</button>
+        <div id="recordlist" class="recordlist"></div>
+      </div>
     </div>
   </div>
   <script>
@@ -62,11 +103,65 @@
       row.className = 'slider';
       row.innerHTML = `<label>G</label>
         <button class="step" onclick="nudge(6,-1)">−</button>
-        <input type="range" min="0" max="15" step="1" id="j6">
+        <input type="range" min="0" max="20" step="1" id="j6">
         <button class="step" onclick="nudge(6,1)">+</button>
         <output id="o6"></output>`;
       box.appendChild(row);
       row.querySelector('input').addEventListener('input', sendJoints);
+    }
+
+    // ---- 腕部相机参数滑块 ----
+    let cameraDefault = null;
+    {
+      const box = document.getElementById('camsliders');
+      const defs = [
+        {id:'cx', key:'x', label:'X', min:-0.10, max:0.10, step:0.001, unit:'m'},
+        {id:'cy', key:'y', label:'Y', min:-0.10, max:0.10, step:0.001, unit:'m'},
+        {id:'cz', key:'z', label:'Z', min:-0.10, max:0.10, step:0.001, unit:'m'},
+        {id:'cf', key:'fovy', label:'FOV', min:20, max:120, step:1, unit:'°'},
+      ];
+      for (const d of defs) {
+        const row = document.createElement('div');
+        row.className = 'slider';
+        row.innerHTML = `<label>${d.label}</label>
+          <input type="range" min="${d.min}" max="${d.max}" step="${d.step}" id="${d.id}">
+          <output id="${d.id}o"></output>`;
+        box.appendChild(row);
+        row.querySelector('input').addEventListener('input', sendCamera);
+      }
+    }
+
+    function setCameraUI(pos, fovy) {
+      document.getElementById('cx').value = pos[0];
+      document.getElementById('cy').value = pos[1];
+      document.getElementById('cz').value = pos[2];
+      document.getElementById('cf').value = fovy;
+      updateCameraOutput();
+    }
+
+    function updateCameraOutput() {
+      const x = Number(document.getElementById('cx').value);
+      const y = Number(document.getElementById('cy').value);
+      const z = Number(document.getElementById('cz').value);
+      const f = document.getElementById('cf').value;
+      document.getElementById('cxo').textContent = x.toFixed(3) + 'm';
+      document.getElementById('cyo').textContent = y.toFixed(3) + 'm';
+      document.getElementById('czo').textContent = z.toFixed(3) + 'm';
+      document.getElementById('cfo').textContent = f + '°';
+    }
+
+    function sendCamera() {
+      updateCameraOutput();
+      const x = document.getElementById('cx').value;
+      const y = document.getElementById('cy').value;
+      const z = document.getElementById('cz').value;
+      const f = document.getElementById('cf').value;
+      fetch(`/camera/set?x=${x}&y=${y}&z=${z}&fovy=${f}`).catch(() => {});
+    }
+
+    function resetCamera() {
+      if (cameraDefault) setCameraUI(cameraDefault.pos, cameraDefault.fovy);
+      sendCamera();
     }
 
     function currentJoints() {
@@ -118,8 +213,19 @@
       ['px', 'py', 'pz'].forEach((id, i) => {
         document.getElementById(id).value = config.ik.pos[i];
       });
+      ['rot_r', 'rot_p', 'rot_y'].forEach((id, i) => {
+        document.getElementById(id).value = config.ik.rpy_deg[i];
+      });
       document.getElementById('pg').value = config.ik.gripper_mm;
-      document.getElementById('pdown').checked = config.ik.down;
+
+      cameraDefault = config.camera;
+      const cameraResponse = await fetch('/camera');
+      const camera = await cameraResponse.json();
+      if (camera.ok) setCameraUI(camera.pos, camera.fovy);
+
+      const cubeResponse = await fetch('/cube/state');
+      const cube = await cubeResponse.json();
+      if (cube.ok) showCubeState(cube);
     }
 
     async function trackArmState() {
@@ -135,24 +241,125 @@
       } catch (e) {}
     }
 
+    function recordFlag() {
+      return document.getElementById('prec').checked ? '1' : '0';
+    }
+
     function startIK() {
-      const pos = ['px','py','pz'].map(id => document.getElementById(id).value).join(',');
       const g = document.getElementById('pg').value;
-      const down = document.getElementById('pdown').checked ? '1' : '0';
-      document.getElementById('ikstat').textContent = '解算中...';
-      fetch(`/move?pos=${pos}&down=${down}&gripper=${g}`)
+      const stat = document.getElementById('ikstat');
+      stat.textContent = '抓取中：悬停到方块正上方 8cm → 下降 → 夹紧 → 抬升 8cm...';
+      fetch(`/move?cube=1&gripper=${g}&record=${recordFlag()}`)
         .then(r => r.json())
-        .then(d => {
-          const stat = document.getElementById('ikstat');
-          if (d.ok) {
-            stat.textContent = `成功：误差 ${((d.ik.pos_err_m ?? d.ik.pos_err ?? 0)*1000).toFixed(1)}mm，${d.ik.iters} 次迭代` +
-              (d.ik.duration_s ? `，轨迹约 ${d.ik.duration_s.toFixed(1)}s` : '');
-            trackArmState();
-          } else {
+        .then(async d => {
+          if (!d.ok) {
             stat.textContent = '失败：' + (d.reason || '目标不可达');
+            return;
+          }
+          await waitMotionDone();
+          stat.textContent = '抓取完成：已抬升 8cm';
+          trackArmState();
+          refreshRecords();
+        })
+        .catch(e => { stat.textContent = '请求出错'; });
+    }
+
+    async function waitMotionDone() {
+      let started = false;
+      for (let i = 0; i < 900; i++) {
+        const data = await fetch('/state').then(response => response.json()).catch(() => null);
+        if (data && data.ok) {
+          updateJointControls(data.state);
+          if (data.state.motion_busy) started = true;
+          else if (started || i > 30) return;
+        }
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+    }
+
+    function showCubeState(data) {
+      const reach = data.expected_reachable === undefined
+        ? ''
+        : (data.expected_reachable ? '；预期可达' : '；预期不可达');
+      document.getElementById('cubestat').textContent =
+        'Cube 位置：' + data.pos.map(v => v.toFixed(3)).join(', ') +
+        `；Yaw：${data.yaw_deg.toFixed(1)}°` + reach;
+    }
+
+    function applyCubeTarget(data, message) {
+      ['px', 'py', 'pz'].forEach((id, i) => {
+        document.getElementById(id).value = data.pos[i].toFixed(3);
+      });
+      ['rot_r', 'rot_p', 'rot_y'].forEach((id, i) => {
+        document.getElementById(id).value = data.tool_rpy_deg[i].toFixed(1);
+      });
+      showCubeState(data);
+      document.getElementById('ikstat').textContent = message;
+    }
+
+    function randomizeCube() {
+      fetch('/cube/random')
+        .then(response => response.json())
+        .then(data => {
+          if (data.ok) {
+            applyCubeTarget(data, '已随机 Cube 位姿并填入 IK 位置和夹爪姿态');
           }
         })
-        .catch(e => { document.getElementById('ikstat').textContent = '请求出错'; });
+        .catch(() => { document.getElementById('cubestat').textContent = '随机位姿失败'; });
+    }
+
+    function setIKTargetToCube() {
+      fetch('/cube/state')
+        .then(response => response.json())
+        .then(data => {
+          if (data.ok) {
+            applyCubeTarget(data, '已按 Cube 当前位姿填入 IK 位置和夹爪姿态');
+          }
+        })
+        .catch(() => { document.getElementById('ikstat').textContent = 'Cube 位姿读取失败'; });
+    }
+
+    let loopTimer = null;
+
+    function startLoop() {
+      const count = document.getElementById('loopcount').value || '5';
+      fetch(`/loop/start?count=${count}&record=${recordFlag()}`)
+        .then(r => r.json())
+        .then(d => {
+          if (!d.ok) {
+            document.getElementById('loopstat').textContent = '启动失败：' + (d.reason || '');
+            return;
+          }
+          document.getElementById('loopstat').textContent = `循环抓取中：0/${d.count}`;
+          if (loopTimer) clearInterval(loopTimer);
+          loopTimer = setInterval(pollLoop, 500);
+        })
+        .catch(() => {});
+    }
+
+    function stopLoop() {
+      fetch('/loop/stop')
+        .then(r => r.json())
+        .then(d => updateLoop(d.loop))
+        .catch(() => {});
+    }
+
+    function updateLoop(loop) {
+      if (!loop) return;
+      document.getElementById('loopstat').textContent =
+        `循环 ${loop.done}/${loop.count}（不可达 ${loop.unreachable}）状态：${loop.status}`;
+      if (!loop.running && loopTimer) {
+        clearInterval(loopTimer);
+        loopTimer = null;
+      }
+    }
+
+    async function pollLoop() {
+      try {
+        const response = await fetch('/state');
+        const data = await response.json();
+        if (data.ok) updateLoop(data.state.loop);
+      } catch (e) {}
     }
 
     function goHome() {
@@ -160,9 +367,81 @@
       resetJoints();
     }
 
+    async function refreshRecords() {
+      try {
+        const resp = await fetch('/records/list');
+        const data = await resp.json();
+        const box = document.getElementById('recordlist');
+        if (!data.ok) { box.innerHTML = '<div class="muted">读取失败</div>'; return; }
+        if (!data.records.length) { box.innerHTML = '<div class="muted">暂无记录</div>'; return; }
+        box.innerHTML = '';
+        data.records.sort((a, b) => b.created_at - a.created_at);
+        for (const rec of data.records) {
+          const row = document.createElement('div');
+          row.className = 'recorditem';
+          const ts = new Date(rec.created_at * 1000).toLocaleString();
+          row.innerHTML = `
+            <div>
+              <div class="id">${rec.id}</div>
+              <div class="meta">${ts} · ${rec.status} · ${rec.frame_count} 帧</div>
+            </div>
+            <div>
+              <button class="replay" onclick="replayRecord('${rec.id}')">复现</button>
+              <button class="dl" onclick="downloadRecord('${rec.id}')">导出</button>
+            </div>
+          `;
+          box.appendChild(row);
+        }
+      } catch (e) {
+        document.getElementById('recordlist').innerHTML = '<div class="muted">请求出错</div>';
+      }
+    }
+
+    async function importPicked() {
+      const input = document.getElementById('fileinput');
+      if (!input.files.length) { alert('请先选择 JSON 文件'); return; }
+      const file = input.files[0];
+      try {
+        const text = await file.text();
+        const resp = await fetch('/records/import', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: text,
+        });
+        const data = await resp.json();
+        if (data.ok) {
+          alert(`导入成功：${data.record_id}`);
+          input.value = '';
+          refreshRecords();
+        } else {
+          alert('导入失败：' + (data.reason || ''));
+        }
+      } catch (e) { alert('导入出错：' + e.message); }
+    }
+
+    function replayRecord(recordId) {
+      fetch(`/records/${encodeURIComponent(recordId)}/replay`, {method: 'POST'})
+        .then(r => r.json())
+        .then(d => {
+          const stat = document.getElementById('ikstat');
+          if (d.ok) {
+            stat.textContent = `复现中：${d.steps} 帧，预计 ${d.duration_s.toFixed(1)}s`;
+            trackArmState();
+          } else {
+            stat.textContent = '复现失败：' + (d.reason || '');
+          }
+        })
+        .catch(e => { document.getElementById('ikstat').textContent = '复现请求出错'; });
+    }
+
+    function downloadRecord(recordId) {
+      window.open(`/records/${encodeURIComponent(recordId)}/export`, '_blank');
+    }
+
     loadInitialConfig().catch(() => {
       document.getElementById('ikstat').textContent = '初始配置读取失败';
     });
+    refreshRecords();
   </script>
 </body>
 </html>

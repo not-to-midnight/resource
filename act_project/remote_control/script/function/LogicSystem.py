@@ -4,7 +4,6 @@ import threading
 from abc import ABC, abstractmethod
 from typing import List, Type
 
-
 # ---------------------------------------------------------------------------
 # 接口
 # ---------------------------------------------------------------------------
@@ -19,7 +18,8 @@ class BaseService(ABC):
     def unload(self):
         """卸载释放资源（停止线程、关闭连接等）。"""
 
-
+from typing import TypeVar, Type
+T = TypeVar('T', bound=BaseService)
 # ---------------------------------------------------------------------------
 # 单例主体
 # ---------------------------------------------------------------------------
@@ -27,6 +27,11 @@ class LogicSystem:
 
     _instance = None
     _instance_lock = threading.Lock()
+
+    @classmethod
+    def getInstance(cls) -> "LogicSystem":
+        """获取单例实例。"""
+        return cls._instance
 
     def __new__(cls):
         with cls._instance_lock:
@@ -49,11 +54,9 @@ class LogicSystem:
                 self.register(cls)
 
             for cls, svc in list(self._services.items()):
-                try:
-                    svc.init()
-                    self._inited[cls] = True
-                except Exception as e:
-                    print(f"[LogicSys] init {cls.__name__} 失败: {e}")
+                svc.init()
+                self._inited[cls] = True
+
             self._booted = True
 
     def register(self, cls: Type[BaseService]) -> "LogicSystem":
@@ -64,7 +67,7 @@ class LogicSystem:
             self._services[cls] = instance
             return self  # 链式调用
 
-    def get(self, cls: Type[BaseService]) -> BaseService:
+    def get(self, cls: Type[T]) -> T:
         with self._lock:
             if cls not in self._services:
                 raise KeyError(f"{cls.__name__} 未注册")
@@ -110,10 +113,14 @@ class LogicSystem:
 def default_services() -> List[Type[BaseService]]:
     from simulate.arm_simulate.arm_manager import ArmSimulateManager
     from simulate.cube_simulate.cube_simulate_manager import CubeSimulateManager
+    from simulate.env_simulate.env_simulate_manager import EnvSimulateManager
+    from simulate.monitor_simulate.monitor_simulate_manager import MonitorSimulateManager
 
     services: List[Type[BaseService]] = [
+        EnvSimulateManager,  # 环境最先构建，其他 Manager 依赖其分发的 model/data
         CubeSimulateManager,
         ArmSimulateManager,
+        MonitorSimulateManager,  # 最后卸载，确保轨迹退出时能写完记录
     ]
     return services
 

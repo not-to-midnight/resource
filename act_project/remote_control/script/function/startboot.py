@@ -20,7 +20,6 @@ class StartBoot:
         print("[StartBoot] 当前状态:", self.ctl.status())
 
     def stop(self) -> None:
-        print("[StartBoot] 卸载全部服务...")
         self.ctl.unload()
         print("[StartBoot] 已卸载")
 

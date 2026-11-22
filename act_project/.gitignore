@@ -19,3 +19,6 @@ gitlib.sh
 *.sw?
 
 urdf.zip
+
+# 仿真录制数据（record.json + frames/*.jpg 等采集产物）
+remote_control/script/simulate/monitor_simulate/records/
