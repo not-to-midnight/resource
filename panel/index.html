@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#161a24" />
+<title>私人工作台 · 无限画板</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23161a24'/%3E%3Cpath d='M14 22h36M32 22v24M22 46h20' stroke='%238ea5ff' stroke-width='5' stroke-linecap='round'/%3E%3C/svg%3E" />
+<link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-mark">工</div>
+        <div class="brand-text">
+          <h1>私人工作台</h1>
+          <p>无限画板 · 笔记 · 备忘</p>
+        </div>
+      </div>
+
+        <div class="side-section">
+        <div class="side-label">
+          <span>画板</span>
+          <span class="side-label-right">
+            <span id="boardCount">0</span>
+            <button class="folder-new" id="newFolderBtn" title="新建文件夹">＋ 文件夹</button>
+          </span>
+        </div>
+        <div class="board-list" id="boardList"></div>
+        <button class="add-board" id="addBoardBtn">
+          <span>＋</span> 新建画板
+        </button>
+        <div class="new-board-pop" id="newBoardPop" hidden>
+          <div class="pop-row">
+            <div class="pop-label">模式</div>
+            <div class="pop-group" id="popMode">
+              <button class="chip active" data-mode="infinite" data-default-bg="dot">无限</button>
+              <button class="chip" data-mode="finite" data-default-bg="blank">有限页</button>
+            </div>
+          </div>
+          <div class="pop-row">
+            <div class="pop-label">背景</div>
+            <div class="pop-group bgs" id="popBg">
+              <button class="bg-swatch active" data-bg="blank" title="空白"><span class="sw-preview blank"></span><span>空白</span></button>
+              <button class="bg-swatch" data-bg="dot" title="点阵"><span class="sw-preview dot"></span><span>点阵</span></button>
+              <button class="bg-swatch" data-bg="grid" title="方格"><span class="sw-preview grid"></span><span>方格</span></button>
+              <button class="bg-swatch" data-bg="line" title="横线"><span class="sw-preview line"></span><span>横线</span></button>
+            </div>
+          </div>
+          <div class="pop-foot">
+            <button class="btn-ghost" id="newBoardCancel">取消</button>
+            <button class="btn-primary" id="newBoardOk">创建</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="side-foot">
+        <button class="side-memo" id="memoOpen" title="打开备忘录">
+          <svg viewBox="0 0 24 24"><path d="M7 7.5h10M7 12h10M7 16.5h6" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round"/></svg>
+          <span>备忘录</span>
+          <span class="dot" id="memoDot" hidden></span>
+        </button>
+        <p>所有内容仅保存在这台设备的浏览器中</p>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <button class="icon-btn only-mobile" id="menuBtn" aria-label="打开画板列表">
+          <svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg>
+        </button>
+
+        <input class="board-title" id="boardTitle" placeholder="画板名称" autocomplete="off" spellcheck="false" />
+
+        <div class="top-actions">
+          <button class="tool" data-add="text" title="添加文字 (T)">
+            <svg viewBox="0 0 24 24"><path d="M5 5h14M12 5v14M8.5 19h7" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round"/></svg>
+            <span class="lbl">文字</span>
+          </button>
+          <button class="tool" data-add="sticky" title="添加便签">
+            <svg viewBox="0 0 24 24"><path d="M5 4.5h14v10.5L13.5 20.5H5z" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linejoin="round"/><path d="M13.5 20.5v-5.5h5.5" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linejoin="round"/></svg>
+            <span class="lbl">便签</span>
+          </button>
+          <button class="tool" data-add="tag" title="添加备注标签">
+            <svg viewBox="0 0 24 24"><path d="M3.8 12.2l8.4-8.4h7.6v7.6l-8.4 8.4z" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linejoin="round"/><circle cx="15.6" cy="8.4" r="1.4" fill="currentColor"/></svg>
+            <span class="lbl">标签</span>
+          </button>
+          <button class="tool" data-add="image" title="导入图片">
+            <svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2.2" stroke="currentColor" stroke-width="1.6" fill="none"/><circle cx="9" cy="10" r="1.5" fill="currentColor"/><path d="M4.5 17l4.6-3.9 3.6 2.7 2.9-2 4 3.2" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="lbl">图片</span>
+          </button>
+          <button class="tool" data-shape="rect" title="绘制矩形">
+            <svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" stroke="currentColor" stroke-width="1.6" fill="none"/></svg>
+            <span class="lbl">矩形</span>
+          </button>
+          <button class="tool" data-shape="ellipse" title="绘制圆形">
+            <svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="8" ry="7" stroke="currentColor" stroke-width="1.6" fill="none"/></svg>
+            <span class="lbl">圆形</span>
+          </button>
+          <button class="tool" data-shape="line" title="绘制直线">
+            <svg viewBox="0 0 24 24"><path d="M5 18L19 6" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round"/></svg>
+            <span class="lbl">直线</span>
+          </button>
+          <button class="tool" data-shape="arrow" title="绘制箭头">
+            <svg viewBox="0 0 24 24"><path d="M5 18L19 6M13 6h6v6" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="lbl">箭头</span>
+          </button>
+          <button class="tool" id="assetsOpen" title="截图库">
+            <svg viewBox="0 0 24 24"><path d="M4 7h6l1.5-2h8.5v14H4z" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linejoin="round"/><circle cx="12" cy="13" r="3" stroke="currentColor" stroke-width="1.5" fill="none"/></svg>
+            <span class="lbl">截图库</span>
+          </button>
+          <button class="tool" id="bgBtn" title="换背景">
+            <svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="2.2" stroke="currentColor" stroke-width="1.6" fill="none"/><circle cx="9" cy="10" r="1.5" fill="currentColor"/><path d="M4.5 17l4.6-3.9 3.6 2.7 2.9-2 4 3.2" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="lbl">背景</span>
+          </button>
+          <button class="tool" id="brushBtn" title="画笔 (P)">
+            <svg viewBox="0 0 24 24"><path d="M19 3l2 2-10 10H7v-4L19 3z" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linejoin="round"/><path d="M5 19h4" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg>
+            <span class="lbl">画笔</span>
+          </button>
+          <button class="tool icon-only" id="lassoBtn" title="套索选择 (L)：圈住即可选中" aria-label="套索选择">
+            <svg viewBox="0 0 24 24"><ellipse cx="11.5" cy="9.8" rx="7" ry="5" stroke="currentColor" stroke-width="1.6" fill="none" stroke-dasharray="3 2.4"/><path d="M5.3 13.4c-.7 1.2-.3 2.7.9 3.4M14.9 15c.9.8 1.2 1.9.8 3" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg>
+          </button>
+          <button class="tool icon-only" id="undoBtn" title="撤销 (Ctrl+Z)" aria-label="撤销">
+            <svg viewBox="0 0 24 24"><path d="M9.5 7H15a5 5 0 010 10h-4" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round"/><path d="M9.5 7L5.5 11l4 4" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <button class="tool icon-only" id="redoBtn" title="重做 (Ctrl+Shift+Z)" aria-label="重做">
+            <svg viewBox="0 0 24 24"><path d="M14.5 7H9a5 5 0 000 10h4" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round"/><path d="M14.5 7l4 4-4 4" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <button class="tool primary" id="pdfBtn" title="导出 PDF">
+            <svg viewBox="0 0 24 24"><path d="M12 4v10M8 10.5l4 4 4-4M5 19.5h14" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="lbl">导出 PDF</span>
+          </button>
+          <button class="tool icon-only" id="moreBtn" title="更多" aria-label="更多">
+            <svg viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="18.5" cy="12" r="1.6" fill="currentColor"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="stage" id="stage">
+        <div class="canvas" id="canvas"></div>
+        <canvas id="paintCanvas"></canvas>
+        <div class="hint" id="hint">双击空白处添加文字　·　拖入图片　·　滚轮平移 / Ctrl+滚轮缩放</div>
+
+        <div class="zoombar">
+          <button id="zoomOut" title="缩小">−</button>
+          <button id="zoomReset" class="zoom-label" title="重置缩放"><span id="zoomLabel">100%</span></button>
+          <button id="zoomIn" title="放大">＋</button>
+          <span class="zoom-sep"></span>
+          <button id="zoomFit" title="适应内容">适应</button>
+        </div>
+
+        <div class="pagebar" id="pagebar" hidden>
+          <button id="pagePrev" title="上一页 (PageUp)">‹</button>
+          <span class="page-info"><b id="pageCur">1</b> / <span id="pageTotal">1</span> 页</span>
+          <button id="pageNext" title="下一页 (PageDown)">›</button>
+          <span class="zoom-sep"></span>
+          <button id="pageAdd" title="添加一页">＋ 添加页</button>
+          <button id="pageDel" class="page-del" title="删除当前页">删除本页</button>
+        </div>
+
+        <div class="lassobar" id="lassobar" hidden>
+          <span class="ls-count" id="lsCount">已选 0 项</span>
+          <span class="ls-sep"></span>
+          <button id="lsDup" title="复制选中内容 (Ctrl+D)">复制</button>
+          <button id="lsDel" class="ls-danger" title="删除选中内容 (Delete)">删除</button>
+          <button id="lsCancel" title="取消选择 (Esc 退出套索)">取消</button>
+        </div>
+
+        <div class="brushbar" id="brushbar" hidden>
+          <button class="bt active" data-tool="brush" title="画笔 (B)">
+            <svg viewBox="0 0 24 24" width="16" height="16"><path d="M19 3l2 2-10 10H7v-4L19 3z" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linejoin="round"/></svg>
+          </button>
+          <button class="bt" data-tool="eraser" title="橡皮 (E)">
+            <svg viewBox="0 0 24 24" width="16" height="16"><rect x="4" y="13" width="12" height="7" rx="1.5" stroke="currentColor" stroke-width="1.6" fill="none"/><path d="M16 13l3-3-6-6-6 6" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linejoin="round"/></svg>
+          </button>
+          <span class="bs-sep"></span>
+          <div class="bs-group">
+            <button class="swatch-brush" data-color="#1c2130" style="background:#1c2130" title="墨黑"></button>
+            <button class="swatch-brush" data-color="#b5442b" style="background:#b5442b" title="红"></button>
+            <button class="swatch-brush" data-color="#2b6cb0" style="background:#2b6cb0" title="蓝"></button>
+            <button class="swatch-brush" data-color="#2f855a" style="background:#2f855a" title="绿"></button>
+            <button class="swatch-brush" data-color="#7c4d9e" style="background:#7c4d9e" title="紫"></button>
+            <input type="color" id="brushColor" value="#1c2130" title="自定义颜色">
+          </div>
+          <span class="bs-sep"></span>
+          <div class="bs-group" data-size="brush">
+            <span class="bs-lbl" id="brushWLabel">2px</span>
+            <input type="range" id="brushW" min="1" max="30" step="1" value="2" title="画笔粗细">
+          </div>
+          <div class="bs-group" data-size="eraser" hidden>
+            <span class="bs-lbl" id="eraserWLabel">16px</span>
+            <input type="range" id="eraserW" min="4" max="80" step="1" value="16" title="橡皮大小">
+          </div>
+          <span class="bs-sep"></span>
+          <button class="bt" id="brushUndo" title="撤销 (Ctrl+Z)">↶</button>
+          <button class="bt" id="brushRedo" title="重做 (Ctrl+Shift+Z)">↷</button>
+          <button class="bt" id="brushClear" title="清空所有笔触">🗑️</button>
+          <button class="bt danger" id="brushExit" title="退出画笔模式 (Esc)">✕</button>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <aside class="memo-drawer" id="memoDrawer" aria-label="备忘录">
+    <div class="memo-head">
+      <div>
+        <h2>备忘录</h2>
+        <p>随手记下待办与想法，随时回看</p>
+      </div>
+      <button class="memo-close" id="memoClose" aria-label="关闭">×</button>
+    </div>
+    <form class="memo-add" id="memoForm">
+      <input id="memoInput" placeholder="添加一条备忘，回车保存" autocomplete="off" maxlength="200" />
+      <button type="submit">添加</button>
+    </form>
+    <div class="memo-list" id="memoList"></div>
+    <div class="memo-foot">
+      <span>待完成 <b id="memoPending">0</b> · 已完成 <b id="memoDoneCount">0</b></span>
+      <button id="clearDone">清除已完成</button>
+    </div>
+  </aside>
+
+  <div class="selbar" id="selbar"></div>
+  <div class="floating-textbar" id="floatingTextBar" hidden></div>
+  <div class="tool-menu" id="contextPalette" hidden></div>
+  <aside class="asset-drawer" id="assetDrawer" aria-label="截图库">
+    <div class="memo-head"><div><h2>截图库</h2><p>截图与图片素材</p></div><button id="assetClose" class="memo-close" aria-label="关闭">×</button></div>
+    <div class="asset-actions"><select id="assetFolder"></select><button id="assetFolderAdd">新建文件夹</button><button id="assetFolderRename">重命名</button><button id="assetFolderDelete">删除</button><button id="captureScreen">截取屏幕</button><button id="assetUpload">导入图片</button></div>
+    <div class="asset-list" id="assetList"></div>
+  </aside>
+
+  <div class="menu" id="folderMenu" hidden></div>
+
+  <div class="menu" id="menu" hidden>
+    <button data-act="pdf-board">导出当前画板 PDF</button>
+    <button data-act="pdf-all">导出全部画板 PDF</button>
+    <button data-act="pdf-memo">导出备忘录 PDF</button>
+    <div class="menu-sep"></div>
+    <button data-act="backup">导出备份（.json）</button>
+    <button data-act="restore">导入备份</button>
+    <div class="menu-sep"></div>
+    <button data-act="clear-board" class="danger">清空当前画板</button>
+    <button data-act="help">快捷键说明</button>
+  </div>
+
+  <div class="modal" id="helpModal" hidden>
+    <div class="modal-card">
+      <h3>使用说明</h3>
+      <div class="keys">
+        <div><kbd>双击空白</kbd><span>在该位置添加文字</span></div>
+        <div><kbd>双击元素</kbd><span>编辑文字内容</span></div>
+        <div><kbd>拖动元素</kbd><span>移动到任意位置</span></div>
+        <div><kbd>滚轮</kbd><span>平移画布</span></div>
+        <div><kbd>Ctrl + 滚轮</kbd><span>以光标为中心缩放</span></div>
+        <div><kbd>空格 + 拖动</kbd><span>平移画布</span></div>
+        <div><kbd>Delete</kbd><span>删除选中元素</span></div>
+        <div><kbd>Ctrl + D</kbd><span>复制选中元素</span></div>
+        <div><kbd>Ctrl + Z</kbd><span>撤销（Ctrl+Shift+Z 重做）</span></div>
+        <div><kbd>方向键</kbd><span>微调位置（Shift 加速）</span></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-ghost" id="helpClose">知道了</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="print-root" id="printRoot"></div>
+  <div class="toast" id="toast" hidden></div>
+
+  <input type="file" id="imageInput" accept="image/*" multiple hidden />
+  <input type="file" id="assetInput" accept="image/*" multiple hidden />
+  <input type="file" id="restoreInput" accept="application/json,.json" hidden />
+
+  <script src="app.js"></script>
+</body>
+</html>
