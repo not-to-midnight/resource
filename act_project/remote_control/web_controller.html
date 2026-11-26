@@ -1,0 +1,1083 @@
+<!doctype html>
+<html lang="zh-CN">
+
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width,initial-scale=1">
+		<title>BR280 控制台</title>
+		<style>
+			:root {
+				--bg: #f4f6f8;
+				--panel: #fff;
+				--line: #dce1e6;
+				--text: #18212b;
+				--muted: #687481;
+				--blue: #1769aa;
+				--green: #178454;
+				--red: #c93434;
+				--amber: #a85d00;
+				--shadow: 0 8px 28px rgba(24, 33, 43, .08)
+			}
+
+			* {
+				box-sizing: border-box
+			}
+
+			body {
+				margin: 0;
+				background: var(--bg);
+				color: var(--text);
+				font-family: Inter, "Noto Sans SC", "Microsoft YaHei", sans-serif;
+				letter-spacing: 0
+			}
+
+			button {
+				font: inherit;
+				touch-action: none
+			}
+
+			.app {
+				min-height: 100vh;
+				display: grid;
+				grid-template-rows: auto 1fr
+			}
+
+			.topbar {
+				height: 64px;
+				background: #17222d;
+				color: #fff;
+				display: flex;
+				align-items: center;
+				justify-content: space-between;
+				padding: 0 24px;
+				box-shadow: 0 2px 12px rgba(0, 0, 0, .18)
+			}
+
+			.brand {
+				font-size: 18px;
+				font-weight: 700
+			}
+
+			.status {
+				display: flex;
+				align-items: center;
+				gap: 10px;
+				font-size: 13px;
+				color: #ccd4dc
+			}
+
+			.dot {
+				width: 9px;
+				height: 9px;
+				border-radius: 50%;
+				background: #87929d
+			}
+
+			.dot.online {
+				background: #38c985;
+				box-shadow: 0 0 0 4px rgba(56, 201, 133, .14)
+			}
+
+			main {
+				width: min(1280px, 100%);
+				margin: auto;
+				padding: 20px;
+				display: grid;
+				grid-template-columns: minmax(0, 1.6fr) minmax(300px, .75fr);
+				gap: 16px
+			}
+
+			.panel {
+				background: var(--panel);
+				border: 1px solid var(--line);
+				border-radius: 8px;
+				box-shadow: var(--shadow)
+			}
+
+			.panel-head {
+				height: 52px;
+				padding: 0 18px;
+				border-bottom: 1px solid var(--line);
+				display: flex;
+				align-items: center;
+				justify-content: space-between
+			}
+
+			.panel-head h2 {
+				font-size: 15px;
+				margin: 0
+			}
+
+			.subtle {
+				font-size: 12px;
+				color: var(--muted)
+			}
+
+			.position-panel {
+				grid-column: 1/-1
+			}
+
+			.position-grid {
+				padding: 14px 18px;
+				display: grid;
+				grid-template-columns: repeat(7, minmax(90px, 1fr));
+				gap: 10px
+			}
+
+			.position-item {
+				padding: 10px 12px;
+				background: #f5f7f9;
+				border: 1px solid var(--line);
+				border-radius: 6px
+			}
+
+			.position-item span {
+				display: block;
+				font-size: 11px;
+				color: var(--muted);
+				margin-bottom: 4px
+			}
+
+			.position-item strong {
+				font-size: 17px;
+				font-variant-numeric: tabular-nums
+			}
+
+			.power-state {
+				margin-top: 6px !important;
+				font-size: 11px !important;
+				font-weight: 700
+			}
+
+			.power-state.on {
+				color: var(--green)
+			}
+
+			.power-state.off {
+				color: var(--red)
+			}
+
+			.power-state.unknown {
+				color: var(--muted)
+			}
+
+			.camera-panel {
+				grid-column: 1/-1
+			}
+
+			.camera-grid {
+				display: grid;
+				grid-template-columns: repeat(2, minmax(0, 1fr));
+				gap: 14px;
+				padding: 16px
+			}
+
+			.camera-view {
+				border: 1px solid var(--line);
+				border-radius: 6px;
+				overflow: hidden;
+				background: #111820
+			}
+
+			.camera-title {
+				display: flex;
+				align-items: center;
+				justify-content: space-between;
+				padding: 10px 12px;
+				background: #fff;
+				font-size: 13px;
+				font-weight: 650
+			}
+
+			.camera-title label {
+				display: flex;
+				align-items: center;
+				gap: 7px;
+				font-weight: 500;
+				cursor: pointer
+			}
+
+			.camera-frame {
+				position: relative;
+				aspect-ratio: 4/3;
+				display: grid;
+				place-items: center;
+				color: #aeb9c3;
+				font-size: 12px
+			}
+
+			.camera-frame img {
+				position: absolute;
+				inset: 0;
+				width: 100%;
+				height: 100%;
+				object-fit: contain;
+				display: none
+			}
+
+			.camera-frame.streaming img {
+				display: block
+			}
+
+			.terminal-panel {
+				grid-column: 1/-1;
+				overflow: hidden
+			}
+
+			.terminal-actions {
+				display: flex;
+				gap: 8px
+			}
+
+			.terminal-screen {
+				height: 330px;
+				margin: 0;
+				padding: 14px;
+				overflow: auto;
+				background: #0d141a;
+				color: #d7e0e7;
+				font: 13px/1.45 "JetBrains Mono", "Noto Sans Mono", monospace;
+				white-space: pre-wrap;
+				word-break: break-all;
+				tab-size: 4
+			}
+
+			.terminal-input-row {
+				display: grid;
+				grid-template-columns: auto 1fr auto;
+				align-items: center;
+				gap: 10px;
+				padding: 10px 14px;
+				background: #17222d;
+				color: #55d68b
+			}
+
+			.terminal-input {
+				min-width: 0;
+				border: 0;
+				outline: 0;
+				background: transparent;
+				color: #fff;
+				font: 13px "JetBrains Mono", "Noto Sans Mono", monospace
+			}
+
+			.joint-grid {
+				display: grid;
+				grid-template-columns: repeat(2, minmax(0, 1fr));
+				gap: 1px;
+				background: var(--line)
+			}
+
+			.joint {
+				background: #fff;
+				padding: 18px
+			}
+
+			.joint-title {
+				display: flex;
+				justify-content: space-between;
+				align-items: baseline;
+				margin-bottom: 14px
+			}
+
+			.joint-name {
+				font-weight: 650;
+				font-size: 14px
+			}
+
+			.angle {
+				font-variant-numeric: tabular-nums;
+				font-size: 22px;
+				font-weight: 700;
+				color: var(--blue)
+			}
+
+			.stepper {
+				display: grid;
+				grid-template-columns: 44px 1fr 44px;
+				gap: 8px;
+				align-items: center
+			}
+
+			.stepper button,
+			.icon-btn {
+				height: 40px;
+				border: 1px solid #cbd3db;
+				background: #fff;
+				color: #263442;
+				border-radius: 6px;
+				font-size: 20px;
+				cursor: pointer
+			}
+
+			.stepper button:hover,
+			.icon-btn:hover {
+				border-color: var(--blue);
+				color: var(--blue)
+			}
+
+			.range {
+				height: 5px;
+				background: #e6eaee;
+				border-radius: 3px;
+				position: relative
+			}
+
+			.range:after {
+				content: "";
+				position: absolute;
+				width: 8px;
+				height: 8px;
+				border-radius: 50%;
+				background: var(--blue);
+				left: 50%;
+				top: 50%;
+				transform: translate(-50%, -50%)
+			}
+
+			.side {
+				display: grid;
+				gap: 16px;
+				align-content: start
+			}
+
+			.actions {
+				padding: 16px;
+				display: grid;
+				grid-template-columns: 1fr 1fr;
+				gap: 10px
+			}
+
+			.btn {
+				height: 46px;
+				border: 1px solid transparent;
+				border-radius: 6px;
+				font-weight: 650;
+				cursor: pointer
+			}
+
+			.btn:disabled,
+			.stepper button:disabled {
+				opacity: .38;
+				cursor: not-allowed
+			}
+
+			.primary {
+				background: var(--blue);
+				color: #fff
+			}
+
+			.safe {
+				background: var(--green);
+				color: #fff
+			}
+
+			.neutral {
+				background: #eef2f5;
+				color: #263442;
+				border-color: #d8dfe5
+			}
+
+			.danger {
+				background: var(--red);
+				color: #fff
+			}
+
+			.span2 {
+				grid-column: 1/-1
+			}
+
+			.gripper-value {
+				grid-column: 1/-1;
+				padding: 12px 14px;
+				background: #f5f7f9;
+				border: 1px solid var(--line);
+				border-radius: 6px;
+				display: flex;
+				justify-content: space-between;
+				font-size: 13px
+			}
+
+			.gripper-value strong {
+				font-size: 18px
+			}
+
+			.gripper-slider {
+				grid-column: 1/-1;
+				display: grid;
+				grid-template-columns: auto 1fr auto;
+				gap: 10px;
+				align-items: center;
+				font-size: 12px;
+				color: var(--muted)
+			}
+
+			.gripper-slider input {
+				width: 100%;
+				accent-color: var(--blue)
+			}
+
+			.key-help {
+				grid-column: 1/-1;
+				padding-top: 4px;
+				color: var(--muted);
+				font-size: 11px;
+				text-align: center
+			}
+
+			.base-wrap {
+				padding: 16px;
+				display: grid;
+				justify-content: center
+			}
+
+			.dpad {
+				display: grid;
+				grid-template-columns: 64px 64px 64px;
+				grid-template-rows: 58px 58px 58px;
+				gap: 8px
+			}
+
+			.dpad button {
+				border: 1px solid #c9d2da;
+				background: #fff;
+				border-radius: 6px;
+				font-size: 24px;
+				cursor: pointer;
+				color: #243342
+			}
+
+			.dpad button.active {
+				background: var(--blue);
+				border-color: var(--blue);
+				color: #fff
+			}
+
+			.up {
+				grid-column: 2
+			}
+
+			.left {
+				grid-column: 1;
+				grid-row: 2
+			}
+
+			.stop-base {
+				grid-column: 2;
+				grid-row: 2;
+				background: #eef1f4 !important;
+				font-size: 15px !important
+			}
+
+			.right {
+				grid-column: 3;
+				grid-row: 2
+			}
+
+			.down {
+				grid-column: 2;
+				grid-row: 3
+			}
+
+			.log {
+				padding: 12px 16px;
+				min-height: 70px;
+				border-top: 1px solid var(--line);
+				font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace;
+				color: var(--muted);
+				white-space: pre-wrap
+			}
+
+			.log.error {
+				color: var(--red)
+			}
+
+			.busy {
+				position: fixed;
+				inset: 0;
+				background: rgba(15, 24, 33, .28);
+				display: none;
+				align-items: center;
+				justify-content: center;
+				z-index: 10
+			}
+
+			.busy.show {
+				display: flex
+			}
+
+			.busy-box {
+				background: #fff;
+				padding: 18px 24px;
+				border-radius: 8px;
+				box-shadow: var(--shadow);
+				font-weight: 650
+			}
+
+			.emergency {
+				position: fixed;
+				right: 20px;
+				bottom: 20px;
+				width: 112px;
+				height: 52px;
+				border: 0;
+				border-radius: 6px;
+				background: var(--red);
+				color: #fff;
+				font-weight: 800;
+				box-shadow: 0 8px 24px rgba(201, 52, 52, .3);
+				cursor: pointer
+			}
+
+			@media(max-width:820px) {
+				main {
+					grid-template-columns: 1fr;
+					padding: 12px
+				}
+
+				.position-grid {
+					grid-template-columns: repeat(2, minmax(0, 1fr))
+				}
+
+				.joint-grid,
+				.camera-grid {
+					grid-template-columns: 1fr
+				}
+
+				.topbar {
+					padding: 0 14px
+				}
+
+				.emergency {
+					right: 12px;
+					bottom: 12px
+				}
+			}
+
+		</style>
+	</head>
+
+	<body>
+		<div class="app">
+			<header class="topbar">
+				<div class="brand">BR280 机器人控制台</div>
+				<div class="status"><span id="statusText">正在连接</span><span id="statusDot" class="dot"></span></div>
+			</header>
+			<main>
+				<section class="panel position-panel">
+					<div class="panel-head">
+						<h2>当前位置</h2><span id="positionTime" class="subtle">等待刷新</span>
+					</div>
+					<div class="position-grid">
+						<div class="position-item"><span>J1 底座</span><strong id="current0">--°</strong><span id="power0" class="power-state unknown">上力未知</span></div>
+						<div class="position-item"><span>J2 大臂</span><strong id="current1">--°</strong><span id="power1" class="power-state unknown">上力未知</span></div>
+						<div class="position-item"><span>J3 小臂</span><strong id="current2">--°</strong><span id="power2" class="power-state unknown">上力未知</span></div>
+						<div class="position-item"><span>J4 腕 1</span><strong id="current3">--°</strong><span id="power3" class="power-state unknown">上力未知</span></div>
+						<div class="position-item"><span>J5 腕 2</span><strong id="current4">--°</strong><span id="power4" class="power-state unknown">上力未知</span></div>
+						<div class="position-item"><span>J6 腕旋</span><strong id="current5">--°</strong><span id="power5" class="power-state unknown">上力未知</span></div>
+						<div class="position-item"><span>夹爪角度</span><strong id="currentGripper">--°</strong><span id="gripperPower" class="power-state unknown">上力未知</span></div>
+					</div>
+				</section>
+				<section class="panel">
+					<div class="panel-head">
+						<h2>六轴关节控制</h2><span class="subtle">每次调整 5°</span>
+					</div>
+					<div id="jointGrid" class="joint-grid"></div>
+					<div id="log" class="log">等待机器人状态…</div>
+				</section>
+				<div class="side">
+					<section class="panel">
+						<div class="panel-head">
+							<h2>机械臂状态</h2><span id="modeText" class="subtle">未知</span>
+						</div>
+						<div class="actions">
+							<button id="workBtn" class="btn primary">进入工作状态</button><button id="restBtn" class="btn safe">返回安全状态</button>
+							<button id="refreshBtn" class="btn neutral span2">刷新实时位置</button>
+						</div>
+					</section>
+					<section class="panel">
+						<div class="panel-head">
+							<h2>夹爪</h2><span class="subtle">工作状态可用</span>
+						</div>
+						<div class="actions">
+							<button id="openBtn" class="btn neutral">张开</button><button id="closeBtn" class="btn neutral">夹紧</button>
+							<div class="gripper-value"><span>目标夹爪角度</span><strong id="gripperValue">--°</strong></div>
+							<label class="gripper-slider"><span>-73° 张开</span><input id="gripperSlider" type="range" min="-73" max="92" step="1" value="92"><span>92° 夹紧</span></label>
+							<div class="key-help">快捷键：o 张开 · c 夹紧</div>
+						</div>
+					</section>
+					<section class="panel">
+						<div class="panel-head">
+							<h2>移动底盘</h2><span class="subtle">按住移动 · 松手停车</span>
+						</div>
+						<div class="base-wrap">
+							<div class="dpad">
+								<button class="up" data-dir="up" aria-label="前进">↑</button><button class="left" data-dir="left" aria-label="左转">←</button><button id="baseStop" class="stop-base" aria-label="停车">停止</button><button class="right" data-dir="right" aria-label="右转">→</button><button class="down" data-dir="down" aria-label="后退">↓</button>
+							</div>
+						</div>
+					</section>
+				</div>
+				<section class="panel camera-panel">
+					<div class="panel-head">
+						<h2>机器人摄像头</h2><span class="subtle">默认关闭 · 勾选后才采集和传输</span>
+					</div>
+					<div class="camera-grid">
+						<div class="camera-view">
+							<div class="camera-title"><span>夹爪腕部 · StickV</span><label><input id="wristCameraToggle" type="checkbox">显示</label></div>
+							<div id="wristCameraFrame" class="camera-frame"><span id="wristCameraText">视频已关闭</span><img id="wristCamera" alt="夹爪腕部摄像头"></div>
+						</div>
+						<div class="camera-view">
+							<div class="camera-title"><span>小车前方 · Astra Pro RGB</span><label><input id="frontCameraToggle" type="checkbox">显示</label></div>
+							<div id="frontCameraFrame" class="camera-frame"><span id="frontCameraText">视频已关闭</span><img id="frontCamera" alt="小车前方摄像头"></div>
+						</div>
+					</div>
+				</section>
+				<section class="panel terminal-panel">
+				<div class="panel-head">
+					<div><h2>机器人终端</h2><span id="terminalTarget" class="subtle">SSH 未连接</span></div>
+					<div class="terminal-actions"><button id="terminalOpen" class="btn neutral">连接终端</button><button id="terminalClose" class="btn danger" disabled>断开</button></div>
+				</div>
+				<pre id="terminalScreen" class="terminal-screen">机器人完整 Shell。默认仅允许从本机浏览器访问。\n</pre>
+				<div class="terminal-input-row"><span>$</span><input id="terminalInput" class="terminal-input" type="text" autocomplete="off" spellcheck="false" placeholder="连接后输入命令，按 Enter 发送" disabled><button id="terminalSend" class="btn primary" disabled>发送</button></div>
+			</section>
+		</main>
+		</div>
+		<button id="emergency" class="emergency">紧急停止</button>
+		<div id="busy" class="busy">
+			<div id="busyText" class="busy-box">正在执行…</div>
+		</div>
+		<script>
+			const STEP = 5,
+				BASE = {
+					up: [.15, 0],
+					down: [-.15, 0],
+					left: [0, .6],
+					right: [0, -.6]
+				};
+			const JOINT_KEYS = {
+				q: [0, 1],
+				a: [0, -1],
+				w: [1, 1],
+				s: [1, -1],
+				e: [2, 1],
+				d: [2, -1],
+				r: [3, 1],
+				f: [3, -1],
+				t: [4, 1],
+				g: [4, -1],
+				y: [5, 1],
+				h: [5, -1]
+			};
+			const ARROW_DIR = {
+				ArrowUp: "up",
+				ArrowDown: "down",
+				ArrowLeft: "left",
+				ArrowRight: "right"
+			};
+			let angles = [0, 0, 0, 0, 0, 0],
+				working = false,
+				connected = false,
+				baseMoving = false,
+				actionBusy = false,
+				jointBusy = false,
+				stateRequestId = 0,
+				lastRenderedStateId = 0,
+				terminalToken = null,
+				terminalTimer = null,
+				terminalReading = false;
+			const $ = id => document.getElementById(id),
+				grid = $("jointGrid"),
+				log = $("log"),
+				slider = $("gripperSlider");
+			const names = ["J1 底座", "J2 大臂", "J3 小臂", "J4 腕 1", "J5 腕 2", "J6 腕旋"],
+				terminalScreen = $("terminalScreen"),
+				terminalInput = $("terminalInput");
+			for (let i = 0; i < 6; i++) {
+				const el = document.createElement("div");
+				el.className = "joint";
+				el.innerHTML = `<div class="joint-title"><span class="joint-name">${names[i]}</span><span id="angle${i}" class="angle">--°</span></div><div class="stepper"><button data-joint="${i}" data-delta="-1" title="减少 5 度">−</button><div class="range"></div><button data-joint="${i}" data-delta="1" title="增加 5 度">+</button></div>`;
+				grid.appendChild(el)
+			}
+
+			function setCamera(name, enabled) {
+				const image = $(`${name}Camera`), frame = $(`${name}CameraFrame`), text = $(`${name}CameraText`);
+				if (enabled) {
+					text.textContent = "正在连接...";
+					image.src = `/api/camera/${name}?t=${Date.now()}`;
+					image.onload = () => { frame.classList.add("streaming"); text.textContent = "" };
+					image.onerror = () => { frame.classList.remove("streaming"); text.textContent = "摄像头不可用，请检查车机设备映射" };
+				} else {
+					image.removeAttribute("src");
+					image.onload = image.onerror = null;
+					frame.classList.remove("streaming");
+					text.textContent = "视频已关闭";
+				}
+			}
+
+			["wrist", "front"].forEach(name => {
+				$(`${name}CameraToggle`).addEventListener("change", event => setCamera(name, event.target.checked));
+			});
+
+			function message(text, error = false) {
+				log.textContent = text;
+				log.classList.toggle("error", error)
+			}
+
+			function setBusy(show, text = "正在执行…") {
+				actionBusy = show;
+				$("busyText").textContent = text;
+				$("busy").classList.toggle("show", show);
+				updateControls()
+			}
+
+			function updateControls() {
+				$("statusText").textContent = connected ? (working ? "已连接 · 工作状态" : "已连接 · 休息状态") : "机器人未连接";
+				$("statusDot").classList.toggle("online", connected);
+				$("modeText").textContent = working ? "工作中" : "已锁定";
+				document.querySelectorAll("[data-joint],#openBtn,#closeBtn").forEach(b => b.disabled = !connected || !working || actionBusy);
+				slider.disabled = !connected || !working || actionBusy;
+				$("workBtn").disabled = !connected || working || actionBusy;
+				$("restBtn").disabled = !connected || !working || actionBusy
+			}
+
+			function renderPower(id, state) {
+				const el = $(id);
+				el.className = "power-state " + (state === true ? "on" : state === false ? "off" : "unknown");
+				el.textContent = state === true ? "已上力" : state === false ? "已松力" : "上力未知"
+			}
+
+			function renderState(data, requestId = ++stateRequestId) {
+				if (requestId < lastRenderedStateId) return;
+				lastRenderedStateId = requestId;
+				if (Array.isArray(data.angles) && data.angles.length === 6) {
+					angles = data.angles.map(Number);
+					angles.forEach((v, i) => {
+						$("angle" + i).textContent = v.toFixed(2) + "°";
+						$("current" + i).textContent = v.toFixed(2) + "°"
+					})
+				}
+				let servoStates = data.servo_enabled;
+				if (data.power_state === "released") servoStates = Array(6).fill(false);
+				else if (data.power_state === "powered") servoStates = Array(6).fill(true);
+				else if (data.power_state === "unknown") servoStates = Array(6).fill(null);
+				if (Array.isArray(servoStates) && servoStates.length === 6) servoStates.forEach((v, i) => renderPower("power" + i, v));
+				if (data.gripper_value !== undefined) {
+					const raw = Number(data.gripper_value);
+					$("currentGripper").textContent = Number.isFinite(raw) ? raw + "°" : "未知";
+					if (document.activeElement !== slider && Number.isFinite(raw)) {
+						const value = Math.max(-73, Math.min(92, raw));
+						slider.value = value;
+						$("gripperValue").textContent = value + "°"
+					}
+				}
+				if ("gripper_enabled" in data) renderPower("gripperPower", data.gripper_enabled);
+				$("positionTime").textContent = "更新于 " + new Date().toLocaleTimeString("zh-CN", {
+					hour12: false
+				});
+				working = Boolean(data.work_enabled);
+				connected = true;
+				updateControls()
+			}
+			async function api(payload, timeout = 8000) {
+				const ctrl = new AbortController(),
+					timer = setTimeout(() => ctrl.abort(), timeout);
+				try {
+					const res = await fetch("/api/command", {
+						method: "POST",
+						headers: {
+							"Content-Type": "application/json"
+						},
+						body: JSON.stringify(payload),
+						signal: ctrl.signal
+					});
+					const data = await res.json();
+					if (!res.ok || !data.ok) throw new Error(data.error || "指令执行失败");
+					connected = true;
+					return data
+				} finally {
+					clearTimeout(timer)
+				}
+			}
+			async function refresh(silent = false) {
+				const requestId = ++stateRequestId;
+				try {
+					const res = await fetch("/api/state", {
+							cache: "no-store"
+						}),
+						data = await res.json();
+					if (!res.ok || !data.ok) throw new Error(data.error || "状态读取失败");
+					renderState(data, requestId);
+					if (!silent) message("状态已刷新")
+				} catch (e) {
+					connected = false;
+					updateControls();
+					if (!silent) message(e.message, true)
+				}
+			}
+			async function moveJoint(i, direction) {
+				if (!working || jointBusy || actionBusy) return;
+				jointBusy = true;
+				const next = [...angles];
+				next[i] += direction * STEP;
+				try {
+					const data = await api({
+						cmd: "move",
+						angles: next
+					});
+					angles = data.angles || next;
+					renderState({
+						angles,
+						work_enabled: true
+					});
+					message(`${names[i]} → ${angles[i].toFixed(2)}°`)
+				} catch (err) {
+					message(err.message, true);
+					await refresh(true)
+				} finally {
+					jointBusy = false
+				}
+			}
+			grid.addEventListener("click", e => {
+				const b = e.target.closest("button[data-joint]");
+				if (b) moveJoint(Number(b.dataset.joint), Number(b.dataset.delta))
+			});
+			async function longAction(cmd, text, timeout) {
+				setBusy(true, text);
+				try {
+					const data = await api({
+						cmd
+					}, timeout);
+					if (Array.isArray(data.servo_enabled)) renderState(data);
+					else await refresh(true);
+					message(text.replace("正在", "已"))
+				} catch (e) {
+					message(e.message, true);
+					await refresh(true)
+				} finally {
+					setBusy(false)
+				}
+			}
+			async function setGripperPreset(opening) {
+				try {
+					await api({
+						cmd: opening ? "gripper_open" : "gripper_close"
+					});
+					const value = opening ? -73 : 92;
+					slider.value = value;
+					$("gripperValue").textContent = value + "°";
+					message(opening ? "夹爪已张开" : "夹爪已夹紧");
+					setTimeout(() => refresh(true), 500)
+				} catch (e) {
+					message(e.message, true)
+				}
+			}
+			async function setGripperAngle() {
+				const angle = Number(slider.value);
+				if (!working) return;
+				try {
+					await api({
+						cmd: "gripper_angle",
+						angle
+					});
+					$("gripperValue").textContent = angle + "°";
+					message(`夹爪目标角度 → ${angle}°`);
+					setTimeout(() => refresh(true), 500)
+				} catch (e) {
+					message(e.message, true);
+					await refresh(true)
+				}
+			}
+			$("workBtn").onclick = () => longAction("work_pose", "正在进入工作姿态…", 45000);
+			$("restBtn").onclick = () => longAction("rest_pose", "正在返回初始位并折叠卸力…", 80000);
+			$("refreshBtn").onclick = () => refresh();
+			$("openBtn").onclick = () => setGripperPreset(true);
+			$("closeBtn").onclick = () => setGripperPreset(false);
+			slider.addEventListener("input", () => $("gripperValue").textContent = slider.value + "°");
+			slider.addEventListener("change", setGripperAngle);
+			async function startBase(dir, element = null) {
+				if (baseMoving || actionBusy) return;
+				const [vx, wz] = BASE[dir];
+				try {
+					await api({
+						cmd: "base",
+						vx,
+						wz
+					});
+					baseMoving = true;
+					(element || document.querySelector(`[data-dir="${dir}"]`))?.classList.add("active");
+					message("底盘移动中，松手停车")
+				} catch (err) {
+					message(err.message, true)
+				}
+			}
+			async function stopBase() {
+				if (!baseMoving) return;
+				baseMoving = false;
+				document.querySelectorAll("[data-dir]").forEach(b => b.classList.remove("active"));
+				try {
+					await api({
+						cmd: "base_stop"
+					})
+				} catch (e) {
+					message(e.message, true)
+				}
+			}
+			document.querySelectorAll("[data-dir]").forEach(btn => {
+				btn.addEventListener("pointerdown", e => {
+					e.preventDefault();
+					btn.setPointerCapture(e.pointerId);
+					startBase(btn.dataset.dir, btn)
+				});
+				["pointerup", "pointercancel", "lostpointercapture"].forEach(type => btn.addEventListener(type, stopBase))
+			});
+			$("baseStop").onclick = async () => {
+				if (!baseMoving) baseMoving = true;
+				await stopBase();
+				message("底盘已停车")
+			};
+			async function emergencyStop() {
+				await stopBase();
+				try {
+					await api({
+						cmd: "stop"
+					});
+					message("已发送紧急停止", true);
+					setTimeout(() => refresh(true), 300)
+				} catch (e) {
+					message(e.message, true)
+				}
+			}
+			$("emergency").onclick = emergencyStop;
+
+			function terminalUi(open, target = "SSH 未连接") {
+				$("terminalTarget").textContent = target;
+				$("terminalOpen").disabled = open;
+				$("terminalClose").disabled = !open;
+				$("terminalSend").disabled = !open;
+				terminalInput.disabled = !open;
+				if (open) terminalInput.focus()
+			}
+
+			function appendTerminal(text) {
+				const clean = text.replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g, "").replace(/\r/g, "");
+				terminalScreen.textContent += clean;
+				if (terminalScreen.textContent.length > 200000) terminalScreen.textContent = terminalScreen.textContent.slice(-150000);
+				terminalScreen.scrollTop = terminalScreen.scrollHeight
+			}
+
+			async function terminalPost(path, payload = {}) {
+				const res = await fetch(path, {
+					method: "POST",
+					headers: {"Content-Type": "application/json"},
+					body: JSON.stringify(payload)
+				});
+				const data = await res.json();
+				if (!res.ok || !data.ok) throw new Error(data.error || "终端操作失败");
+				return data
+			}
+
+			async function readTerminal() {
+				if (!terminalToken || terminalReading) return;
+				terminalReading = true;
+				try {
+					const res = await fetch(`/api/terminal/read?token=${encodeURIComponent(terminalToken)}`, {cache: "no-store"});
+					const data = await res.json();
+					if (!res.ok || !data.ok) throw new Error(data.error || "终端读取失败");
+					if (data.output) appendTerminal(data.output);
+					if (data.closed) throw new Error("SSH 终端已经断开")
+				} catch (e) {
+					appendTerminal(`\n[${e.message}]\n`);
+					terminalToken = null;
+					clearInterval(terminalTimer);
+					terminalTimer = null;
+					terminalUi(false)
+				} finally {
+					terminalReading = false
+				}
+			}
+
+			async function openTerminal() {
+				try {
+					const data = await terminalPost("/api/terminal/open");
+					terminalToken = data.token;
+					terminalScreen.textContent = "";
+					terminalUi(true, `已连接 ${data.target}`);
+					terminalTimer = setInterval(readTerminal, 200);
+					readTerminal()
+				} catch (e) {
+					appendTerminal(`\n[连接失败：${e.message}]\n`)
+				}
+			}
+
+			async function closeTerminal() {
+				const token = terminalToken;
+				terminalToken = null;
+				clearInterval(terminalTimer);
+				terminalTimer = null;
+				terminalUi(false);
+				if (!token) return;
+				try { await terminalPost("/api/terminal/close", {token}) }
+				catch (e) { appendTerminal(`\n[${e.message}]\n`) }
+				appendTerminal("\n[终端已断开]\n")
+			}
+
+			async function sendTerminal(text = terminalInput.value + "\n") {
+				if (!terminalToken || !text) return;
+				terminalInput.value = "";
+				try { await terminalPost("/api/terminal/write", {token: terminalToken, text}) }
+				catch (e) { appendTerminal(`\n[${e.message}]\n`) }
+			}
+
+			$("terminalOpen").onclick = openTerminal;
+			$("terminalClose").onclick = closeTerminal;
+			$("terminalSend").onclick = () => sendTerminal();
+			terminalInput.addEventListener("keydown", e => {
+				if (e.key === "Enter") {e.preventDefault();sendTerminal()}
+				else if (e.key.toLowerCase() === "c" && e.ctrlKey) {e.preventDefault();sendTerminal("\x03")}
+			});
+
+			document.addEventListener("keydown", e => {
+				if (e.target.matches("input,textarea,select") || actionBusy) return;
+				const key = e.key.toLowerCase();
+				if (ARROW_DIR[e.key]) {
+					e.preventDefault();
+					if (!e.repeat) startBase(ARROW_DIR[e.key]);
+					return
+				}
+				if (e.repeat) return;
+				if (JOINT_KEYS[key]) {
+					e.preventDefault();
+					moveJoint(...JOINT_KEYS[key])
+				} else if (key === "1") longAction("work_pose", "正在进入工作姿态…", 45000);
+				else if (key === "2") longAction("rest_pose", "正在返回初始位并折叠卸力…", 80000);
+				else if (key === "o") setGripperPreset(true);
+				else if (key === "c") setGripperPreset(false);
+				else if (key === "p") refresh();
+				else if (e.code === "Space") {
+					e.preventDefault();
+					emergencyStop()
+				}
+			});
+			document.addEventListener("keyup", e => {
+				if (ARROW_DIR[e.key]) {
+					e.preventDefault();
+					stopBase()
+				}
+			});
+			window.addEventListener("blur", stopBase);
+			document.addEventListener("visibilitychange", () => {
+				if (document.hidden) stopBase()
+			});
+			window.addEventListener("beforeunload", () => {
+				navigator.sendBeacon("/api/command", new Blob([JSON.stringify({cmd: "base_stop"})], {type: "application/json"}));
+				if (terminalToken) navigator.sendBeacon("/api/terminal/close", new Blob([JSON.stringify({token: terminalToken})], {type: "application/json"}))
+			});
+			refresh();
+			setInterval(() => {
+				if (!actionBusy && !baseMoving) refresh(true)
+			}, 1500);
+
+		</script>
+	</body>
+
+</html>
