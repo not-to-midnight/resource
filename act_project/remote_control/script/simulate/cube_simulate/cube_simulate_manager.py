@@ -18,7 +18,7 @@ if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
 from function.LogicSystem import BaseService
-from simulate.arm_simulate.config import (
+from simulate.config import (
     CUBE_INITIAL_SIZE_MM,
     CUBE_RANDOM_RADIUS_MAX,
     CUBE_RANDOM_RADIUS_MIN,

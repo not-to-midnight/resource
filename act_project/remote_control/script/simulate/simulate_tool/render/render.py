@@ -3,8 +3,8 @@ from typing import Any, Optional
 
 import mujoco
 
-from .arm_actor import ArmActor
-from .config import FPS, HEIGHT, WIDTH
+from simulate.arm_simulate.arm_actor import ArmActor
+from simulate.config import FPS, HEIGHT, WIDTH
 from simulate.cube_simulate.cube_actor import CubeActor
 from simulate.env_simulate.env_actor import EnvActor
 

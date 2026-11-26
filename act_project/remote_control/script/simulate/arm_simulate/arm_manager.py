@@ -46,9 +46,9 @@ def _lazy_modules() -> tuple[
     global _render_module, _server_module, _actor_module, _motion_ik
     if _render_module is None:
         from simulate.arm_simulate import arm_actor as _actor_module
-        from simulate.arm_simulate import render as _render_module
-        from simulate.arm_simulate import server as _server_module
-        from simulate.motion.ik import dls_ik as _motion_ik
+        from simulate.simulate_tool.render import render as _render_module
+        from simulate.simulate_tool.server import server as _server_module
+        from simulate.simulate_tool.motion.ik import dls_ik as _motion_ik
     return _render_module, _server_module, _actor_module, _motion_ik
 
 
@@ -381,7 +381,7 @@ class ArmSimulateManager(BaseService):
         RESULT = CUBE_MANAGER.randomize_position(0)
 
         CUBE_MANAGER.get_cube_by_id(0).apply_to_sim()
-        ENVMANAGER: EnvSimulateManager=LogicSystem.get(EnvSimulateManager)
+        ENVMANAGER: EnvSimulateManager = LogicSystem.getInstance().get(EnvSimulateManager)
         ENVMANAGER.actor.forward()
         # 补前端需要的字段：cube 自身 yaw + 夹爪对准顶面的工具 RPY
         CUBE_STATE = self.get_cube_state()
@@ -391,7 +391,7 @@ class ArmSimulateManager(BaseService):
         return RESULT
 
     def move_to_cube(self, gripper_mm: Optional[float] = None, record: bool = False) -> dict[str, Any]:
-        from . import config as _C
+        from simulate import config as _C
 
         APPROACH_OPEN = _C.IK_APPROACH_OPEN_MM
         HOVER_M = _C.IK_PREGRASP_HOVER_M

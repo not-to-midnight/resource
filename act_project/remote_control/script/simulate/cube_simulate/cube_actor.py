@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Optional
 
-from simulate.arm_simulate.config import CUBE_INITIAL_POS
+from simulate.config import CUBE_INITIAL_POS
 from simulate.env_simulate.env_actor import EnvActor
 
 

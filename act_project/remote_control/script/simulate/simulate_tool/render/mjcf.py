@@ -4,7 +4,7 @@ import math
 import os
 import xml.etree.ElementTree as ET
 
-from .config import (
+from simulate.config import (
     CUBE_INITIAL_POS,
     CUBE_INITIAL_SIZE_MM,
     JOINT_LIMIT,

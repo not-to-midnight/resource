@@ -15,8 +15,8 @@ if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
 from function.LogicSystem import BaseService
-from simulate.arm_simulate.config import MESH_DIR, URDF
-from simulate.arm_simulate.mjcf import build_mjcf
+from simulate.config import MESH_DIR, URDF
+from simulate.simulate_tool.render.mjcf import build_mjcf
 from simulate.env_simulate.env_actor import EnvActor
 
 
@@ -95,5 +95,8 @@ class EnvSimulateManager(BaseService):
         from simulate.cube_simulate.cube_simulate_manager import CubeSimulateManager
 
         ACTOR = self._actor
+        if LogicSys.has(ArmSimulateManager):
+            # ArmActor 构造早于索引解析，这里在索引就绪后重新同步一次
+            LogicSys.get(ArmSimulateManager).actor.set_env()
         if LogicSys.has(CubeSimulateManager):
             LogicSys.get(CubeSimulateManager).set_env(ACTOR)

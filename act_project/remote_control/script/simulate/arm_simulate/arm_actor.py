@@ -9,7 +9,7 @@ import math
 import threading
 from typing import Any, Optional
 
-from .config import (
+from simulate.config import (
     ARM_INITIAL_ANGLES_DEG,
     ARM_INITIAL_GRIPPER_MM,
     WRIST_CAM_FOVY_DEG,
