@@ -16,8 +16,10 @@ MuJoCo DLS 逆运动学，输入：
     (q_final, success, iters)
 """
 
-import numpy as np
 from typing import Any, Optional
+
+import mujoco
+import numpy as np
 
 
 def mujoco_forward(
@@ -39,8 +41,6 @@ def mujoco_forward(
     返回：
         (position, rotation)：末端三维坐标和 3×3 旋转矩阵。
     """
-    import mujoco
-
     ik_data.qpos[qpos_adr] = q
     mujoco.mj_forward(model, ik_data)
     return (
@@ -71,8 +71,6 @@ def mujoco_jacobian(
         6×n 雅可比矩阵；前三行描述末端 XYZ 位置变化，后三行描述旋转变化，
         n 是机械臂参与 IK 的关节自由度数。
     """
-    import mujoco
-
     ik_data.qpos[qpos_adr] = q
     mujoco.mj_forward(model, ik_data)
     jacp = np.zeros((3, model.nv))

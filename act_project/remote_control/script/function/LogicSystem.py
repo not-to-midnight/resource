@@ -31,7 +31,7 @@ class LogicSystem:
     @classmethod
     def getInstance(cls) -> "LogicSystem":
         """获取单例实例。"""
-        return cls._instance
+        return cls()
 
     def __new__(cls):
         with cls._instance_lock:
@@ -79,7 +79,7 @@ class LogicSystem:
 
     def unload(self, cls: Type[BaseService] = None) -> None:
         with self._lock:
-            targets = [cls] if cls is not None else list(self._services)
+            targets = [cls] if cls is not None else list(reversed(self._services))
             for c in targets:
                 svc = self._services.get(c)
                 if svc is None:
@@ -87,7 +87,7 @@ class LogicSystem:
                 try:
                     svc.unload()
                 except Exception as e:
-                    print(f"[LogicSys] unload {c.__name__} 异常: {e}")
+                    print(f"[LogicSystem] unload {c.__name__} 异常: {e}")
                 self._inited.pop(c, None)
             if cls is None:
                 self._booted = False
@@ -99,7 +99,7 @@ class LogicSystem:
 
     # ---------- 内部 ----------
     def _clear_all(self) -> None:
-        for svc in list(self._services.values()):
+        for svc in reversed(list(self._services.values())):
             try:
                 svc.unload()
             except Exception:
@@ -115,14 +115,13 @@ def default_services() -> List[Type[BaseService]]:
     from simulate.cube_simulate.cube_simulate_manager import CubeSimulateManager
     from simulate.env_simulate.env_simulate_manager import EnvSimulateManager
     from simulate.monitor_simulate.monitor_simulate_manager import MonitorSimulateManager
+    from simulate.server_simulate.server_simulate_manager import ServerSimulateManager
 
     services: List[Type[BaseService]] = [
-        EnvSimulateManager,  # 环境最先构建，其他 Manager 依赖其分发的 model/data
-        CubeSimulateManager,
         ArmSimulateManager,
-        MonitorSimulateManager,  # 最后卸载，确保轨迹退出时能写完记录
+        CubeSimulateManager,
+        EnvSimulateManager,
+        MonitorSimulateManager,
+        ServerSimulateManager,
     ]
     return services
-
-
-LogicSys = LogicSystem()

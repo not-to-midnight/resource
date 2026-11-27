@@ -8,6 +8,8 @@
 import threading
 from typing import Any, Optional
 
+import mujoco
+
 
 class EnvActor:
 
@@ -56,15 +58,11 @@ class EnvActor:
 
     # ---------- 其他 ----------
     def step(self, substeps: int) -> None:
-        import mujoco
-
         with self._lock:
             for _ in range(substeps):
                 mujoco.mj_step(self._model, self._data)
 
     def forward(self) -> None:
-        import mujoco
-
         with self._lock:
             mujoco.mj_forward(self._model, self._data)
 

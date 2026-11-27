@@ -7,12 +7,12 @@ _SCRIPT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
-from function.LogicSystem import LogicSystem, LogicSys
+from function.LogicSystem import LogicSystem
 
 
 class StartBoot:
     def __init__(self):
-        self.ctl: LogicSystem = LogicSys
+        self.ctl: LogicSystem = LogicSystem.getInstance()
 
     def start(self) -> None:
         print("[StartBoot] 初始化系统...")

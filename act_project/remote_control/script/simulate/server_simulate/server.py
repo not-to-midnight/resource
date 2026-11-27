@@ -4,10 +4,16 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
+import numpy as np
+
 from function.LogicSystem import LogicSystem
 
 from simulate import config
 from simulate.arm_simulate.arm_actor import ArmActor
+from simulate.arm_simulate.arm_manager import ArmSimulateManager
+from simulate.arm_simulate.motion.ik import rpy_to_matrix
+from simulate.cube_simulate.cube_simulate_manager import CubeSimulateManager
+from simulate.monitor_simulate.monitor_simulate_manager import MonitorSimulateManager
 
 
 class StreamHandler(BaseHTTPRequestHandler):
@@ -96,10 +102,7 @@ class StreamHandler(BaseHTTPRequestHandler):
             pass
 
     def _randomize_cube(self) -> None:
-
-        from simulate.arm_simulate.arm_manager import ArmSimulateManager
-
-        state = LogicSystem.getInstance().get(ArmSimulateManager).randomize_cube()
+        state = LogicSystem.getInstance().get(CubeSimulateManager).randomize_cube()
         body = json.dumps({"ok": True, **state}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -108,9 +111,7 @@ class StreamHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _get_cube_state(self) -> None:
-        from simulate.arm_simulate.arm_manager import ArmSimulateManager
-
-        state = LogicSystem.getInstance().get(ArmSimulateManager).get_cube_state()
+        state = LogicSystem.getInstance().get(CubeSimulateManager).get_cube_state()
         body = json.dumps({"ok": True, **state}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -119,8 +120,6 @@ class StreamHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _loop_start(self) -> None:
-        from simulate.arm_simulate.arm_manager import ArmSimulateManager
-
         query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
         try:
             count = int(query.get("count", ["10"])[0])
@@ -136,8 +135,6 @@ class StreamHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _loop_stop(self) -> None:
-        from simulate.arm_simulate.arm_manager import ArmSimulateManager
-
         body = json.dumps(LogicSystem.getInstance().get(ArmSimulateManager).stop_loop()).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -200,8 +197,6 @@ class StreamHandler(BaseHTTPRequestHandler):
         self.wfile.write(encoded)
 
     def _get_arm_state(self) -> None:
-        from simulate.arm_simulate.arm_manager import ArmSimulateManager
-
         manager = LogicSystem.getInstance().get(ArmSimulateManager)
         body = json.dumps({"ok": True, "state": manager.get_state()}).encode()
         self.send_response(200)
@@ -211,8 +206,6 @@ class StreamHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _reset(self) -> None:
-        from simulate.arm_simulate.arm_manager import ArmSimulateManager
-
         status = 200
         try:
             manager = LogicSystem.getInstance().get(ArmSimulateManager)
@@ -267,9 +260,6 @@ class StreamHandler(BaseHTTPRequestHandler):
         rpy 为固定轴 Roll/Pitch/Yaw（度），旋转矩阵顺序为 Rz @ Ry @ Rx；
         cube=1 由 ArmManager 读取 Cube 当前实际位姿并匹配夹爪朝向。
         """
-        import numpy as np
-        from simulate.simulate_tool.motion.ik import rpy_to_matrix
-
         query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
         body = {"ok": False, "reason": ""}
         try:
@@ -277,12 +267,9 @@ class StreamHandler(BaseHTTPRequestHandler):
             gripper_mm = float(grip) if grip else None
             record = query.get("record", ["0"])[0] != "0"
 
-            # 通过 LogicSystem 服务定位拿 manager（局部 import 避免循环依赖）
-            from simulate.arm_simulate.arm_manager import ArmSimulateManager
-
             mgr = LogicSystem.getInstance().get(ArmSimulateManager)
             if mgr is None:
-                body["reason"] = "ArmSimulateManager 未注册到 LogicSys"
+                body["reason"] = "ArmSimulateManager 未注册到 LogicSystem"
             elif query.get("cube", ["0"])[0] == "1":
                 result = mgr.move_to_cube(gripper_mm, record=record)
                 body = {"ok": result.get("ok", False), "reason": result.get("reason", ""),
@@ -324,8 +311,6 @@ class StreamHandler(BaseHTTPRequestHandler):
         pass  # 静默 HTTP 请求日志：拖滑块时 /set 洪水会拖慢调试控制台
 
     def _list_records(self) -> None:
-        from simulate.monitor_simulate.monitor_simulate_manager import MonitorSimulateManager
-
         body = json.dumps(
             {"ok": True, "records": LogicSystem.getInstance().get(MonitorSimulateManager).list_records()}
         ).encode()
@@ -336,8 +321,6 @@ class StreamHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _export_record(self, record_id: str) -> None:
-        from simulate.monitor_simulate.monitor_simulate_manager import MonitorSimulateManager
-
         monitor = LogicSystem.getInstance().get(MonitorSimulateManager)
         try:
             payload = monitor.export_record(record_id)
@@ -361,8 +344,6 @@ class StreamHandler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _import_record(self) -> None:
-        from simulate.monitor_simulate.monitor_simulate_manager import MonitorSimulateManager
-
         length = int(self.headers.get("Content-Length", "0") or "0")
         raw = self.rfile.read(length) if length > 0 else b""
         try:
@@ -379,8 +360,6 @@ class StreamHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _replay_record(self, record_id: str) -> None:
-        from simulate.arm_simulate.arm_manager import ArmSimulateManager
-
         result = LogicSystem.getInstance().get(ArmSimulateManager).replay_record(record_id)
         body = json.dumps({"ok": result.get("ok", False), **result}).encode()
         self.send_response(200 if result.get("ok") else 400)

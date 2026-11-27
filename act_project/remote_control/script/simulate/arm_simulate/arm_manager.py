@@ -1,7 +1,7 @@
 """ArmSimulateManager：myCobot 280 Pi 仿真业务入口。
 
-职责：创建并持有 ArmActor，启动渲染线程与 HTTP 服务，对外提供控制接口。
-机械臂的全部状态都在 ArmActor 里，本类只做编排。
+职责：创建并持有 ArmActor，对外提供机械臂运动、IK 与抓取业务接口。
+机械臂的全部状态都在 ArmActor 里，本类只做业务编排。
 """
 
 import math
@@ -9,10 +9,9 @@ import os
 import sys
 import threading
 import time
-from types import ModuleType
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from typing import Any, Optional
 
-from gymnasium import Env
+import mujoco
 import numpy as np
 
 # 把 script/ 加进 sys.path，这样 simulate/ 和 function/ 都可见
@@ -22,131 +21,49 @@ if _PROJECT_ROOT not in sys.path:
 
 from function.LogicSystem import BaseService, LogicSystem
 
-from function.LogicSystem import LogicSys
+from simulate import config as _C
+from simulate.arm_simulate.arm_actor import JOINT_LIMIT_RAD, ArmActor
+from simulate.arm_simulate.motion.ik import dls_ik, mujoco_forward
 from simulate.cube_simulate.cube_simulate_manager import CubeSimulateManager
 from simulate.env_simulate.env_simulate_manager import EnvSimulateManager
 from simulate.monitor_simulate.monitor_simulate_manager import MonitorSimulateManager
 
-if TYPE_CHECKING:
-    from simulate.arm_simulate.arm_actor import ArmActor
-    from simulate.env_simulate.env_actor import EnvActor
-
-# 延迟 import：避免 init 前就触发 MUJOCO_GL 设置
-_render_module: Optional[Any] = None
-_server_module: Optional[Any] = None
-_actor_module: Optional[Any] = None
-_motion_ik: Optional[Any] = None
-_motion_forward: Optional[Any] = None
-
-
-def _lazy_modules() -> tuple[
-    ModuleType,                                   # render 模块
-    ModuleType,                                   # server 模块
-    ModuleType,                                   # arm_actor 模块
-    Callable[..., tuple[np.ndarray, bool, int]],  # dls_ik 函数：返回 (关节角, 是否收敛, 迭代次数)
-    Callable[..., tuple[np.ndarray, np.ndarray]],
-]:
-    global _render_module, _server_module, _actor_module
-    global _motion_ik, _motion_forward
-    if _render_module is None:
-        from simulate.arm_simulate import arm_actor as _actor_module
-        from simulate.simulate_tool.render import render as _render_module
-        from simulate.simulate_tool.server import server as _server_module
-        from simulate.simulate_tool.motion.ik import dls_ik as _motion_ik
-        from simulate.simulate_tool.motion.ik import mujoco_forward as _motion_forward
-    return (
-        _render_module,
-        _server_module,
-        _actor_module,
-        _motion_ik,
-        _motion_forward,
-    )
-
 
 class ArmSimulateManager(BaseService):
-    """myCobot 280 Pi 仿真业务管理器（由 LogicSys 驱动生命周期）。"""
-
-    def __init__(self) -> None:
-        self._actor: Optional["ArmActor"] = None  # ArmActor：机械臂实体
-        self._env: Optional["EnvActor"] = None  # EnvActor：仿真环境实体
-        self._render_thread: Optional[threading.Thread] = None  # 渲染线程
-        self._httpd: Optional[Any] = None  # HTTP 服务对象
-        self._httpd_thread: Optional[threading.Thread] = None  # HTTP 服务线程
-        self._running: bool = False  # 是否正在运行
-        self.stop_event: threading.Event = threading.Event()  # 渲染与轨迹线程退出信号
-        self._port: int = 8080  # HTTP 服务端口
-        self._traj_thread: Optional[threading.Thread] = None  # 轨迹插值线程
-        self._traj_cancel: Optional[threading.Event] = None  # 轨迹取消信号
+    """myCobot 280 Pi 仿真业务管理器（由 LogicSystem 驱动生命周期）。"""
 
     # ---------- 生命周期 ----------
+    def __init__(self) -> None:
+        self._actor: Optional[ArmActor] = None
+        self._running: bool = False
+        self._task_stop_event: threading.Event = threading.Event()
+        self._traj_thread: Optional[threading.Thread] = None
+        self._traj_cancel: Optional[threading.Event] = None
+
     def init(self, *args: Any, **kwargs: Any) -> None:
         self.start()
 
     def unload(self) -> None:
         self.stop()
 
-    # ---------- 生命周期（手动启停，幂等） ----------
     def start(self) -> None:
         if self._running:
             return
-        RENDER, SERVER, _, _, _ = _lazy_modules()
-        ACTOR = self.actor
-
-        ENV=LogicSystem.getInstance().get(EnvSimulateManager).actor
-        CUBE_ACTOR = None
-        CUBE_ACTOR = LogicSystem.getInstance().get(CubeSimulateManager).get_cubes().get(0)
-
-
-        self.stop_event.clear()
-
-        self._render_thread = threading.Thread(
-            target=RENDER.render_loop,
-            args=(ENV, ACTOR, self.stop_event, CUBE_ACTOR),
-            name="arm-render",
-            daemon=True,
-        )
-        self._render_thread.start()
-        time.sleep(1.0)  # 等渲染线程建好 renderer 并出新帧
-
-        from http.server import ThreadingHTTPServer
-
-        # 把实体注入 HTTP 层：每个请求处理器都通过同一个 actor 读写
-        SERVER.StreamHandler.actor = ACTOR
-        # IK 走 LogicSys.get(ArmSimulateManager) 获取，不做方法注入
-        self._httpd = ThreadingHTTPServer(("0.0.0.0", self._port), SERVER.StreamHandler)
-        # serve_forever 是阻塞调用，必须放独立线程；主流程只负责启动和登记
-        self._httpd_thread = threading.Thread(
-            target=self._httpd.serve_forever,
-            kwargs={"poll_interval": 0.5},
-            name="arm-http",
-            daemon=True,
-        )
-        self._httpd_thread.start()
+        self._task_stop_event.clear()
+        self.actor
         self._running = True
-        print(f"[ArmSimulate] 已启动 http://127.0.0.1:{self._port}")
 
     def stop(self) -> None:
         if not self._running:
             return
         self._running = False
-        ACTOR = self.actor
+        self._task_stop_event.set()
         if self._traj_cancel is not None:
-            self._traj_cancel.set()  # 中断进行中的轨迹，释放运动控制权
+            self._traj_cancel.set()
         if self._traj_thread is not None:
             self._traj_thread.join(timeout=1.0)
             self._traj_thread = None
-        self.stop_event.set()  # 让渲染与轨迹线程退出
-        if self._render_thread is not None:
-            self._render_thread.join(timeout=2.0)
-            self._render_thread = None
-        if self._httpd is not None:
-            self._httpd.shutdown()  # 停 serve_forever
-            self._httpd.server_close()  # 释放端口
-            self._httpd = None
-        if self._httpd_thread is not None:
-            self._httpd_thread.join(timeout=2.0)
-            self._httpd_thread = None
-        ACTOR.reset()
+        self.actor.reset()
         print("[ArmSimulate] 已停止")
 
     # ---------- Set ----------
@@ -158,11 +75,10 @@ class ArmSimulateManager(BaseService):
 
     # ---------- Get ----------
     @property
-    def actor(self) -> "ArmActor":
+    def actor(self) -> ArmActor:
         """机械臂实体；未启动时按需创建，便于提前下发指令。"""
         if self._actor is None:
-            _, _, actor_module, _, _ = _lazy_modules()
-            self._actor = actor_module.ArmActor()
+            self._actor = ArmActor()
         return self._actor
 
     def get_state(self) -> dict[str, Any]:
@@ -174,7 +90,6 @@ class ArmSimulateManager(BaseService):
         self.set_angles(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
         self.set_gripper(0.0)
 
-        from simulate.cube_simulate.cube_simulate_manager import CubeSimulateManager
         LogicSystem.getInstance().get(CubeSimulateManager).reset()
 
 
@@ -223,7 +138,7 @@ class ArmSimulateManager(BaseService):
             try:
                 STEPS = max(1, int(DURATION * 30))#30HZ，乘积得出一共要进行几次运算
                 for i in range(1, STEPS + 1):
-                    if CANCEL.is_set() or self.stop_event.is_set():
+                    if CANCEL.is_set() or self._task_stop_event.is_set():
                         return
                     t = i / STEPS
                     s = t * t * (3 - 2 * t)  # smoothstep，起止无冲击
@@ -269,9 +184,6 @@ class ArmSimulateManager(BaseService):
         max_iter: int = 200,#最大步数
         q_seed: Optional[np.ndarray] = None,#自定义起点
     ) -> dict[str, Any]:
-        _, _, actor_module, dls_ik, mujoco_forward = _lazy_modules()
-        import mujoco  # MUJOCO_GL 已在包初始化时设好，这里再导入才安全
-
         MODEL=LogicSystem.getInstance().get(EnvSimulateManager).actor.model
         IK_DATA = mujoco.MjData(MODEL)  # 本次 IK 的独立数据，不干扰渲染线程
         QPOS_ADR = actor.arm_qpos_adr
@@ -313,8 +225,8 @@ class ArmSimulateManager(BaseService):
                 TARGET_POS,
                 TARGET_ROT,
                 max_iter=max_iter,
-                q_min=-actor_module.JOINT_LIMIT_RAD,
-                q_max=actor_module.JOINT_LIMIT_RAD,
+                q_min=-JOINT_LIMIT_RAD,
+                q_max=JOINT_LIMIT_RAD,
             )
 
         #对比种子得到最好的结果
@@ -350,55 +262,13 @@ class ArmSimulateManager(BaseService):
         return RESULT
 
     # ---------- 其他（Cube / Loop / Replay） ----------
-    def get_cube_state(self) -> dict[str, Any]:
-        """返回 0 号方块的位姿与尺寸（HTTP /cube/state）。"""
-
-        from simulate.cube_simulate.cube_simulate_manager import CubeSimulateManager
-
-        CUBE_MANAGER = LogicSystem.getInstance().get(CubeSimulateManager)
-        CUBE = CUBE_MANAGER.get_cube_by_id(0)
-        POS, ROT = CUBE.get_cube_pose()
-        # rot 是四元数 [w, x, y, z]，这里只取绕世界 Z 轴的 yaw 分量，方便前端显示
-        YAW_DEG = 0.0
-        if len(ROT) == 4:
-            w, x, y, z = ROT
-            YAW_DEG = float(math.degrees(math.atan2(2.0 * (x * y + w * z), 1.0 - 2.0 * (y * y + z * z))))
-        # tool_rpy_deg：工具轴朝下(180°) + 绕世界 Z 跟随 cube 的 yaw，让两指与 cube 侧面平行
-        TOOL_RPY_DEG = [180.0, 0.0, round(YAW_DEG, 1)]
-        return {
-            "cube_id": 0,
-            "pos": POS,
-            "rot": ROT,
-            "yaw_deg": round(YAW_DEG, 1),
-            "tool_rpy_deg": TOOL_RPY_DEG,
-            "size_mm": CUBE.cube_size_mm,
-        }
-
-    def randomize_cube(self) -> dict[str, Any]:
-        from simulate.env_simulate.env_simulate_manager import EnvSimulateManager
-
-        CUBE_MANAGER = LogicSystem.getInstance().get(CubeSimulateManager)
-        RESULT = CUBE_MANAGER.randomize_position(0)
-
-        CUBE_MANAGER.get_cube_by_id(0).apply_to_sim()
-        ENVMANAGER: EnvSimulateManager = LogicSystem.getInstance().get(EnvSimulateManager)
-        ENVMANAGER.actor.forward()
-        # 补前端需要的字段：cube 自身 yaw + 夹爪对准顶面的工具 RPY
-        CUBE_STATE = self.get_cube_state()
-        # 夹爪工具轴朝下 + 跟随 cube 的 yaw：RPY = [180°, 0, yaw]
-        RESULT["yaw_deg"] = CUBE_STATE["yaw_deg"]
-        RESULT["tool_rpy_deg"] = [180.0, 0.0, CUBE_STATE["yaw_deg"]]
-        return RESULT
-
     def move_to_cube(self, gripper_mm: Optional[float] = None, record: bool = False) -> dict[str, Any]:
-        from simulate import config as _C
-
         APPROACH_OPEN = _C.IK_APPROACH_OPEN_MM
         HOVER_M = _C.IK_PREGRASP_HOVER_M
         LIFT_DELTA = _C.IK_GRASP_LIFT_M
         CLOSE_MM = gripper_mm if gripper_mm is not None else _C.IK_INITIAL_GRIPPER_MM#可以自主调节最小夹爪宽度
 
-        CUBE_STATE = self.get_cube_state()
+        CUBE_STATE = LogicSystem.getInstance().get(CubeSimulateManager).get_cube_state()
         POS = CUBE_STATE["pos"]  # cube 中心
         TCP_BELOW = _C.IK_GRASP_TCP_BELOW_M
         YAW = math.radians(CUBE_STATE["yaw_deg"])
@@ -541,8 +411,6 @@ class ArmSimulateManager(BaseService):
 
     def replay_record(self, record_id: str) -> dict[str, Any]:
         """按记录的关节轨迹回放（后台线程执行，立即返回帧数与时长）。"""
-        from simulate.monitor_simulate.monitor_simulate_manager import MonitorSimulateManager
-
         MONITOR = LogicSystem.getInstance().get(MonitorSimulateManager)
         try:
             RECORD = MONITOR.get_record(record_id)
@@ -557,16 +425,13 @@ class ArmSimulateManager(BaseService):
         STEPS = len(FRAMES)
         DURATION = round((STEPS - 1) / 30.0, 2)
 
-        CUBE = None
-        from simulate.cube_simulate.cube_simulate_manager import CubeSimulateManager
-
         CUBE = LogicSystem.getInstance().get(CubeSimulateManager).get_cube_by_id(0)
 
         def run() -> None:
             ACTOR = self.actor
             try:
                 for FRAME in FRAMES:
-                    if self.stop_event.is_set():
+                    if self._task_stop_event.is_set():
                         return
                     ANGLES = FRAME.get("angles_deg") or []
                     if len(ANGLES) == 6:
@@ -592,7 +457,7 @@ class ArmSimulateManager(BaseService):
         for i in range(count):
             if stop_evt.is_set():
                 break
-            self.randomize_cube()
+            LogicSystem.getInstance().get(CubeSimulateManager).randomize_cube()
             self.move_to_cube(record=record)
             wait_start = 5.0
             while not self.actor.motion_busy and wait_start > 0:

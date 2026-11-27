@@ -84,6 +84,26 @@ class CubeSimulateManager(BaseService):
     def get_cubes(self) -> dict[int, CubeActor]:
         return self._cubes
 
+    def get_cube_state(self, cube_id: int = 0) -> dict[str, Any]:
+        """返回指定方块的位姿、朝向与尺寸。"""
+        CUBE = self.get_cube_by_id(cube_id)
+        POS, ROT = CUBE.get_cube_pose()
+        YAW_DEG = 0.0
+        if len(ROT) == 4:
+            W, X, Y, Z = ROT
+            YAW_DEG = math.degrees(
+                math.atan2(2.0 * (X * Y + W * Z), 1.0 - 2.0 * (Y * Y + Z * Z))
+            )
+        ROUNDED_YAW_DEG = round(YAW_DEG, 1)
+        return {
+            "cube_id": cube_id,
+            "pos": POS,
+            "rot": ROT,
+            "yaw_deg": ROUNDED_YAW_DEG,
+            "tool_rpy_deg": [180.0, 0.0, ROUNDED_YAW_DEG],
+            "size_mm": CUBE.cube_size_mm,
+        }
+
     # ---------- 其他 ----------
     def reset(self) -> None:
         for cube in self._cubes.values():
@@ -99,7 +119,7 @@ class CubeSimulateManager(BaseService):
         self._cubes[self._id_count] = CUBE
         self._id_count += 1
 
-    def randomize_position(self, cube_id: int = 0) -> dict[str, Any]:
+    def randomize_cube(self, cube_id: int = 0) -> dict[str, Any]:
         CUBE = self.get_cube_by_id(cube_id)
         if random.random() < CUBE_UNREACHABLE_PROB:
             # 故意放到够不到的地方：仍放在地面，不参与台阶/坑的分布
@@ -110,10 +130,26 @@ class CubeSimulateManager(BaseService):
         else:
             SURFACE, POS = self._pick_spawn_pose()
             EXPECTED = True
+
+        ROT = self._random_yaw_quaternion()
         CUBE.set_pose(POS)
-        CUBE.set_rotation(self._random_yaw_quaternion())
+        CUBE.set_rotation(ROT)
+        CUBE.apply_to_sim()
+        if self._env is not None:
+            self._env.forward()
+
+        W, X, Y, Z = ROT
+        YAW_DEG = round(
+            math.degrees(math.atan2(2.0 * (X * Y + W * Z), 1.0 - 2.0 * (Y * Y + Z * Z))),
+            1,
+        )
         return {
+            "cube_id": cube_id,
             "pos": POS,
+            "rot": ROT,
+            "yaw_deg": YAW_DEG,
+            "tool_rpy_deg": [180.0, 0.0, YAW_DEG],
+            "size_mm": CUBE.cube_size_mm,
             "surface": SURFACE,
             "radius": math.hypot(POS[0], POS[1]),
             "azimuth_deg": math.degrees(math.atan2(POS[1], POS[0])),
