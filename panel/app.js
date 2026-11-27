@@ -849,6 +849,10 @@
     try { paintCanvas.setPointerCapture(e.pointerId); } catch (_) {}
     pushHistory();
     drawPaint();
+    if (brushState.tool === 'eraser' && eraseShapesAt(p, brushState.eraserWidth / 2)) {
+      renderCanvas();
+      markDirty();
+    }
   }
   function onBrushMove(e) {
     if (!brushState.active) return;
@@ -873,13 +877,15 @@
       var ce = e.getCoalescedEvents();
       if (ce && ce.length) evts = ce;
     }
-    var pts = brushState.stroke.points;
+    var pts = brushState.stroke.points, erasedShape = false;
     for (var i = 0; i < evts.length; i++) {
       var p = screenToWorld(evts[i].clientX, evts[i].clientY);
       var last = pts[pts.length - 1];
       if (last && Math.abs(last.x - p.x) < 0.01 && Math.abs(last.y - p.y) < 0.01) continue;
       pts.push(p);
+      if (brushState.tool === 'eraser' && eraseShapesAt(p, brushState.eraserWidth / 2)) erasedShape = true;
     }
+    if (erasedShape) { renderCanvas(); markDirty(); }
     drawPaint();
   }
   function pointNearStroke(p, stroke, radius) {
@@ -895,6 +901,47 @@
       if (dx * dx + dy * dy <= radius * radius) return true;
     }
     return false;
+  }
+
+  /* ---------- 橡皮擦除图形元素（矩形/圆形/直线/箭头） ---------- */
+  function distToSegment(px, py, ax, ay, bx, by) {
+    var vx = bx - ax, vy = by - ay, len2 = vx * vx + vy * vy;
+    var u = len2 ? ((px - ax) * vx + (py - ay) * vy) / len2 : 0;
+    u = Math.max(0, Math.min(1, u));
+    var dx = ax + vx * u - px, dy = ay + vy * u - py;
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+  function shapeHit(el, p, radius) {
+    var r = radius + (el.lineWidth || 2) / 2;
+    var x1 = el.x, y1 = el.y, x2 = el.x + el.w, y2 = el.y + el.h;
+    var filled = el.fill && el.fill !== 'transparent' && el.fill !== 'none';
+    if (el.shape === 'ellipse') {
+      var rx = el.w / 2, ry = el.h / 2;
+      if (rx <= 0 || ry <= 0) return false;
+      var ex = (p.x - (x1 + rx)) / rx, ey = (p.y - (y1 + ry)) / ry;
+      var d = Math.sqrt(ex * ex + ey * ey);
+      var tol = r / Math.max(0.001, Math.min(rx, ry));
+      return Math.abs(d - 1) <= tol || (filled && d <= 1);
+    }
+    if (el.shape === 'line' || el.shape === 'arrow') {
+      var ax = el.directionX < 0 ? x2 : x1, ay = el.directionY < 0 ? y2 : y1;
+      var bx = el.directionX < 0 ? x1 : x2, by = el.directionY < 0 ? y1 : y2;
+      return distToSegment(p.x, p.y, ax, ay, bx, by) <= r;
+    }
+    if (p.x < x1 - r || p.x > x2 + r || p.y < y1 - r || p.y > y2 + r) return false;
+    if (filled) return true;
+    return Math.abs(p.x - x1) <= r || Math.abs(p.x - x2) <= r || Math.abs(p.y - y1) <= r || Math.abs(p.y - y2) <= r;
+  }
+  function eraseShapesAt(p, radius) {
+    var b = currentBoard(), removed = 0;
+    for (var i = b.elements.length - 1; i >= 0; i--) {
+      var el = b.elements[i];
+      if (el.type !== 'shape' || !shapeHit(el, p, radius)) continue;
+      b.elements.splice(i, 1);
+      if (selection === el.id) selection = null;
+      removed++;
+    }
+    return removed;
   }
 
   function eraseBrushStroke(stroke, eraser) {
@@ -1825,13 +1872,25 @@
     markDirty();
   }
 
+  var shapeNames = { rect: '矩形', ellipse: '圆形', line: '直线', arrow: '箭头' };
   var pendingShape = null;
+  function cancelShape() {
+    pendingShape = null;
+    pendingShapePoint = null;
+    stage.classList.remove('shape-mode');
+    syncToolActive();
+  }
   function beginShape(kind, point) {
+    /* 再点一次同一个图形 = 取消 */
+    if (pendingShape === kind) { cancelShape(); return; }
+    /* 图形与画笔/套索互斥，避免互相抢指针事件 */
+    if (brushState.active) exitBrushMode();
+    if (lasso.active) exitLassoMode();
     pendingShape = kind;
     if (point) pendingShapePoint = point;
     stage.classList.add('shape-mode');
     syncToolActive();
-    toast('在画布上拖动绘制' + ({ rect: '矩形', ellipse: '圆形', line: '直线', arrow: '箭头' }[kind] || '图形'));
+    toast('在画布上拖动绘制' + (shapeNames[kind] || '图形'));
   }
   var pendingShapePoint = null;
   function startShapeDraw(e) {
@@ -1845,7 +1904,8 @@
       el.x = Math.min(start.x, p.x); el.y = Math.min(start.y, p.y); el.w = Math.max(2, Math.abs(p.x - start.x)); el.h = Math.max(2, Math.abs(p.y - start.y));
       el.directionX = p.x >= start.x ? 1 : -1; el.directionY = p.y >= start.y ? 1 : -1; syncNode(el);
     }
-    function up() { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); pendingShape = null; stage.classList.remove('shape-mode'); syncToolActive(); markDirty(); renderSelbar(); }
+    /* 画完一次保留图形工具，可连续绘制；手动再点该图形或按 Esc 才退出 */
+    function up() { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); markDirty(); renderSelbar(); syncToolActive(); }
     window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
   }
 
@@ -2718,12 +2778,41 @@
 
   /* ------------------------------ toolbar / binding ------------------------------ */
 
-  $$('[data-shape]').forEach(function (btn) {
-    btn.addEventListener('click', function () { beginShape(btn.dataset.shape); });
+  /* 图形下拉：矩形 / 圆形 / 直线 / 箭头 */
+  var shapeBtn = $('#shapeBtn');
+  var shapeMenu = $('#shapeMenu');
+  var shapeLbl = $('#shapeLbl');
+  function openShapeMenu() {
+    var r = shapeBtn.getBoundingClientRect();
+    shapeMenu.hidden = false;
+    var mw = shapeMenu.offsetWidth || 150;
+    shapeMenu.style.left = Math.max(8, Math.min(window.innerWidth - mw - 8, r.left)) + 'px';
+    shapeMenu.style.top = (r.bottom + 6) + 'px';
+    syncToolActive();
+  }
+  function closeShapeMenu() { shapeMenu.hidden = true; }
+  shapeBtn.addEventListener('click', function (e) {
+    e.stopPropagation();
+    if (shapeMenu.hidden) openShapeMenu(); else closeShapeMenu();
   });
+  shapeMenu.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-shape]');
+    if (!b) return;
+    closeShapeMenu();
+    beginShape(b.dataset.shape);
+  });
+  document.addEventListener('pointerdown', function (e) {
+    if (shapeMenu.hidden) return;
+    if (shapeMenu.contains(e.target)) return;
+    if (e.target.closest('#shapeBtn')) return;
+    closeShapeMenu();
+  }, true);
+
   $$('[data-add]').forEach(function (btn) {
     btn.addEventListener('click', function () {
       var kind = btn.dataset.add;
+      if (brushState.active) exitBrushMode();
+      if (lasso.active) exitLassoMode();
       if (kind === 'text') {
         var c = centerOfViewport();
         addText(c.x - 160, c.y - 40);
@@ -2983,6 +3072,14 @@
     sidebar.classList.toggle('open');
   });
 
+  /* 图形模式在捕获阶段接管指针：即使起点落在图片/文字等元素上也能直接绘制 */
+  stage.addEventListener('pointerdown', function (e) {
+    if (!pendingShape || e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    startShapeDraw(e);
+  }, true);
+
   stage.addEventListener('pointerdown', function (e) {
     var blankTarget = e.target === stage || e.target === canvas || e.target === paintCanvas || e.target.classList.contains('page-sheet');
     if (e.button === 0 && pendingShape && blankTarget) { e.preventDefault(); e.stopPropagation(); startShapeDraw(e); return; }
@@ -3042,29 +3139,56 @@
   function syncToolActive() {
     var key = activeToolKey();
     $$('#contextPalette [data-tool]').forEach(function (b) {
-      b.classList.toggle('active', b.dataset.tool === key);
+      var t = b.dataset.tool;
+      b.classList.toggle('active', t === 'shape' ? !!pendingShape : t === key);
     });
-    $$('.top-actions [data-shape]').forEach(function (b) {
-      b.classList.toggle('primary', b.dataset.shape === key);
+    $$('#contextPalette [data-shape]').forEach(function (b) {
+      b.classList.toggle('active', b.dataset.shape === pendingShape);
     });
+    $$('#shapeMenu [data-shape]').forEach(function (b) {
+      b.classList.toggle('active', b.dataset.shape === pendingShape);
+    });
+    if (shapeBtn) {
+      shapeBtn.classList.toggle('primary', !!pendingShape);
+      shapeLbl.textContent = pendingShape ? (shapeNames[pendingShape] || '图形') : '图形';
+    }
   }
+  var PALETTE_ROOT = '<button data-tool="text">文字</button><button data-tool="sticky">便签</button><button data-tool="tag">标签</button><button data-tool="image">图片</button><button data-tool="shape">图形 ▸</button><button data-tool="brush">画笔</button><button data-tool="lasso">套索</button><button data-tool="bg">背景</button><button data-tool="assets">截图库</button>';
+  var PALETTE_SHAPES = '<button data-shape="rect">矩形</button><button data-shape="ellipse">圆形</button><button data-shape="line">直线</button><button data-shape="arrow">箭头</button><button data-tool="back">‹ 返回</button>';
   function showContextPalette(x, y, point) {
     var m = $('#contextPalette');
-    m.innerHTML = '<button data-tool="text">文字</button><button data-tool="sticky">便签</button><button data-tool="tag">标签</button><button data-tool="image">图片</button><button data-tool="rect">矩形</button><button data-tool="ellipse">圆形</button><button data-tool="line">直线</button><button data-tool="arrow">箭头</button><button data-tool="brush">画笔</button><button data-tool="lasso">套索</button><button data-tool="bg">背景</button><button data-tool="assets">截图库</button>';
+    m.classList.remove('sub');
+    m.innerHTML = PALETTE_ROOT;
     m.style.left = Math.max(8, Math.min(window.innerWidth - 270, x)) + 'px'; m.style.top = Math.max(8, Math.min(window.innerHeight - 220, y)) + 'px'; m.hidden = false; m.dataset.x = point.x; m.dataset.y = point.y;
     syncToolActive();
   }
   $('#contextPalette').addEventListener('click', function (e) {
-    var b = e.target.closest('[data-tool]'); if (!b) return; var tool = b.dataset.tool, x = Number(this.dataset.x), y = Number(this.dataset.y); this.hidden = true;
+    var b = e.target.closest('[data-tool],[data-shape]'); if (!b) return;
+    var m = this, x = Number(m.dataset.x), y = Number(m.dataset.y), tool = b.dataset.shape || b.dataset.tool;
+    /* 图形分组：在面板内展开/返回，不关闭面板 */
+    if (tool === 'shape') {
+      m.classList.add('sub');
+      m.innerHTML = PALETTE_SHAPES;
+      syncToolActive();
+      return;
+    }
+    if (tool === 'back') {
+      m.classList.remove('sub');
+      m.innerHTML = PALETTE_ROOT;
+      syncToolActive();
+      return;
+    }
+    m.hidden = true;
+    m.classList.remove('sub');
     if (tool === 'text') addText(x, y);
     else if (tool === 'sticky') { addSticky(); var el = currentBoard().elements[currentBoard().elements.length - 1]; el.x = x; el.y = y; syncNode(el); }
     else if (tool === 'tag') { addTag(); var tag = currentBoard().elements[currentBoard().elements.length - 1]; tag.x = x; tag.y = y; syncNode(tag); }
     else if (tool === 'image') $('#assetInput').click();
-    else if (['rect', 'ellipse', 'line', 'arrow'].indexOf(tool) >= 0) beginShape(tool, { x: x, y: y });
-    else if (tool === 'brush') { if (!brushState.active) enterBrushMode(); }
-    else if (tool === 'lasso') { if (!lasso.active) enterLassoMode(); }
+    else if (tool === 'brush') { if (brushState.active) exitBrushMode(); else enterBrushMode(); }
+    else if (tool === 'lasso') { if (lasso.active) exitLassoMode(); else enterLassoMode(); }
     else if (tool === 'bg') $('#bgBtn').click();
     else if (tool === 'assets') $('#assetsOpen').click();
+    else if (shapeNames[tool]) beginShape(tool, { x: x, y: y });
   });
   /* 画布区域一律屏蔽浏览器原生右键菜单；capture 阶段执行，避免被其他处理器中断 */
   function blockNativeContextMenu(e) {
@@ -3175,6 +3299,7 @@
         return;
       }
       if (brushState.active) { exitBrushMode(); return; }
+      if (pendingShape) { cancelShape(); return; }
       clearSelection();
       closeMenu();
       memoDrawer.classList.remove('open');

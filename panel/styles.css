@@ -467,6 +467,11 @@ input { font: inherit; }
 .stage.space { cursor: grab; }
 .stage.lasso-mode { cursor: crosshair; }
 
+/* 图形模式：整块画布（含图片等元素）都显示十字光标 */
+.stage.shape-mode,
+.stage.shape-mode .el,
+.stage.shape-mode .el * { cursor: crosshair; }
+
 /* 套索选中的元素 */
 .el.lasso-sel {
   outline: 2px dashed #3b5bdb;
@@ -783,6 +788,7 @@ input { font: inherit; }
 .tool-menu button.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .tool-menu button.active::after { content: '✓'; float: right; font-size: 11px; }
 #contextPalette { grid-template-columns: repeat(3, 82px); }
+#contextPalette.sub { grid-template-columns: repeat(2, minmax(64px, 1fr)); }
 .asset-drawer { position: fixed; inset: 0 0 0 auto; width: 380px; max-width: 92vw; z-index: 70; background: #fff; border-left: 1px solid var(--line); box-shadow: var(--shadow-lg); transform: translateX(105%); transition: transform .2s ease; display: flex; flex-direction: column; }
 .asset-drawer.open { transform: translateX(0); }
 .asset-actions { display: flex; gap: 6px; padding: 12px 18px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
@@ -997,6 +1003,20 @@ input { font: inherit; }
 }
 
 .menu button:hover { background: #f5f3ee; }
+
+.menu button.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.menu button.active::after {
+  content: '✓';
+  float: right;
+  font-size: 11px;
+}
+
+.shape-menu { min-width: 132px; }
 .menu button.danger { color: #c53030; }
 .menu button.danger:hover { background: #fbeaea; }
 
@@ -1341,7 +1361,9 @@ kbd {
   pointer-events: none;
   z-index: 0;
 }
-.page-sheet + .el { z-index: 1; }
+/* 所有元素同一层级：图层顺序完全由 DOM 顺序（即元素数组顺序）决定，
+   后画的图形自然压在图片之上 */
+.canvas > .el { z-index: 1; }
 
 /* ---------------- 新建画板弹窗 ---------------- */
 .new-board-pop {
