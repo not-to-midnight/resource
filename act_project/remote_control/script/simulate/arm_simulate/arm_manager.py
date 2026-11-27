@@ -1,7 +1,8 @@
 """ArmSimulateManager：myCobot 280 Pi 仿真业务入口。
 
-职责：创建并持有 ArmActor，对外提供机械臂运动、IK 与抓取业务接口。
+职责：创建并持有 ArmActor，对外提供机械臂运动与 IK 接口。
 机械臂的全部状态都在 ArmActor 里，本类只做业务编排。
+抓取流水线（hover → descend → close → lift）不在这里，由 GraspSimulateManager 负责。
 """
 
 import math
@@ -21,12 +22,9 @@ if _PROJECT_ROOT not in sys.path:
 
 from function.LogicSystem import BaseService, LogicSystem
 
-from simulate import config as _C
 from simulate.arm_simulate.arm_actor import JOINT_LIMIT_RAD, ArmActor
 from simulate.arm_simulate.motion.ik import dls_ik, mujoco_forward
-from simulate.cube_simulate.cube_simulate_manager import CubeSimulateManager
 from simulate.env_simulate.env_simulate_manager import EnvSimulateManager
-from simulate.monitor_simulate.monitor_simulate_manager import MonitorSimulateManager
 
 
 class ArmSimulateManager(BaseService):
@@ -70,6 +68,10 @@ class ArmSimulateManager(BaseService):
     def set_angles(self, *angles_deg: float) -> None:
         self.actor.set_angles(*angles_deg)
 
+    def set_motion_angles(self, *angles_deg: float) -> None:
+        """在已取得运动控制权的流程中更新关节目标角。"""
+        self.actor.set_angles(*angles_deg, _from_ik=True)
+
     def set_gripper(self, mm: float) -> None:
         self.actor.set_gripper_mm(mm)
 
@@ -86,12 +88,15 @@ class ArmSimulateManager(BaseService):
         return STATE
 
     # ---------- 其他 ----------
+    def begin_motion(self) -> bool:
+        return self.actor.begin_motion()
+
+    def end_motion(self) -> None:
+        self.actor.end_motion()
+
     def reset(self) -> None:
         self.set_angles(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
         self.set_gripper(0.0)
-
-        LogicSystem.getInstance().get(CubeSimulateManager).reset()
-
 
     def move_to_pose(
         self,
@@ -108,7 +113,7 @@ class ArmSimulateManager(BaseService):
                 "reason": "已有运动在执行，禁止并发 IK / 手动控制",
             }
         try:
-            RESULT = self._solve_to_pose(ACTOR, pos, rot, gripper_mm, max_iter)
+            RESULT = self.solve_to_pose(ACTOR, pos, rot, gripper_mm, max_iter)
         except Exception:
             ACTOR.end_motion()
             raise
@@ -119,10 +124,10 @@ class ArmSimulateManager(BaseService):
         # 运动控制权由轨迹线程在结束时释放（期间手动/并发 IK 仍被禁止）
         Q_START = RESULT.pop("_q_start")
         Q_GOAL = RESULT.pop("_q_goal")
-        RESULT["duration_s"] = self._start_trajectory(ACTOR, Q_START, Q_GOAL)
+        RESULT["duration_s"] = self.start_trajectory(ACTOR, Q_START, Q_GOAL)
         return RESULT
 
-    def _start_trajectory(
+    def start_trajectory(
         self,
         actor: "ArmActor",
         q_start: np.ndarray,
@@ -153,7 +158,7 @@ class ArmSimulateManager(BaseService):
         self._traj_thread.start()
         return DURATION
 
-    def _solve_along_line(
+    def solve_along_line(
         self,
         actor: "ArmActor",
         q_start: np.ndarray,
@@ -169,13 +174,13 @@ class ArmSimulateManager(BaseService):
         Q = np.asarray(q_start, dtype=float)
         for i in range(1, STEPS + 1):
             TARGET = START + DELTA * (i / STEPS)
-            SOLVE = self._solve_to_pose(actor, TARGET, rot, gripper_mm=None, q_seed=Q)
+            SOLVE = self.solve_to_pose(actor, TARGET, rot, gripper_mm=None, q_seed=Q)
             if not SOLVE.get("ok"):
                 return SOLVE
             Q = SOLVE["_q_goal"].copy()
         return {"ok": True, "_q_goal": Q}#返回目标关节角度
 
-    def _solve_to_pose(
+    def solve_to_pose(
         self,
         actor: "ArmActor",
         pos: Any,
@@ -260,214 +265,3 @@ class ArmSimulateManager(BaseService):
             RESULT["_q_start"] = Q0.copy()
             RESULT["_q_goal"] = q[:6].copy()
         return RESULT
-
-    # ---------- 其他（Cube / Loop / Replay） ----------
-    def move_to_cube(self, gripper_mm: Optional[float] = None, record: bool = False) -> dict[str, Any]:
-        APPROACH_OPEN = _C.IK_APPROACH_OPEN_MM
-        HOVER_M = _C.IK_PREGRASP_HOVER_M
-        LIFT_DELTA = _C.IK_GRASP_LIFT_M
-        CLOSE_MM = gripper_mm if gripper_mm is not None else _C.IK_INITIAL_GRIPPER_MM#可以自主调节最小夹爪宽度
-
-        CUBE_STATE = LogicSystem.getInstance().get(CubeSimulateManager).get_cube_state()
-        POS = CUBE_STATE["pos"]  # cube 中心
-        TCP_BELOW = _C.IK_GRASP_TCP_BELOW_M
-        YAW = math.radians(CUBE_STATE["yaw_deg"])
-        # 工具轴朝下 + 绕世界 Z 旋转 cube 的 yaw，让两指与 cube 侧面平行
-        GRASP_ROT = np.array(
-            [
-                [math.cos(YAW), -math.sin(YAW), 0.0],
-                [math.sin(YAW), math.cos(YAW), 0.0],
-                [0.0, 0.0, 1.0],
-            ]
-        ) @ np.diag([1.0, -1.0, -1.0])
-        GRASP_POS = [POS[0], POS[1], POS[2] - TCP_BELOW]
-        RESULT: dict[str, Any] = {"ok": True, "stages": ["hover", "descend", "close", "lift"]}
-        # 先验证抓取位姿可达，避免线程启动后才发现不可达（悬停位姿由它向上连续解出）
-        if not self._solve_to_pose(self.actor, GRASP_POS, GRASP_ROT, gripper_mm=None).get("ok"):
-            RESULT["ok"] = False
-            RESULT["stage"] = "descend"
-            RESULT["reason"] = f"抓取位姿不可达：{GRASP_POS}"
-            return RESULT
-
-        t = threading.Thread(
-            target=self._grasp_run,
-            args=(
-                GRASP_POS,
-                GRASP_ROT,
-                APPROACH_OPEN,
-                HOVER_M,
-                LIFT_DELTA,
-                CLOSE_MM,
-                record,
-                RESULT,
-            ),
-            name="arm-grasp",
-            daemon=True,
-        )
-        t.start()
-        return RESULT
-
-    def _grasp_run(
-        self,
-        pos: list[float],
-        grasp_rot: np.ndarray,
-        approach_open_mm: float,
-        hover_m: float,
-        lift_delta_m: float,
-        close_mm: float,
-        record: bool,
-        result: dict[str, Any],
-    ) -> None:
-        """四段抓取流水线的后台实现；共用一次 begin/end_motion。"""
-        ACTOR = self.actor
-        if not ACTOR.begin_motion():
-            result.update(ok=False, reason="已有运动在执行")
-            return
-
-        MONITOR: Optional[MonitorSimulateManager] = None
-        RECORD_ID: Optional[str] = None
-        if record:
-            MONITOR = LogicSystem.getInstance().get(MonitorSimulateManager)
-            CUBE = LogicSystem.getInstance().get(CubeSimulateManager).get_cube_by_id(0)
-            RECORD_ID = MONITOR.start_recording(
-                {"kind": "grasp", "stages": list(result.get("stages", []))},
-                ACTOR,
-                CUBE,
-            )
-
-        try:
-            GRASP_POS = list(pos)
-            HOVER_POS = [GRASP_POS[0], GRASP_POS[1], GRASP_POS[2] + hover_m]
-
-            # 先解抓取位姿（多起点保证可达），再由它向上连续解出悬停位姿：
-            # 两段处在同一构型分支上，下降才不会中途翻肘横向扫过去撞跑方块
-            SOLVE_GRASP = self._solve_to_pose(ACTOR, GRASP_POS, grasp_rot, gripper_mm=None)
-            if not SOLVE_GRASP.get("ok"):
-                result.update(ok=False, stage="descend", reason=SOLVE_GRASP.get("reason", "IK 失败"))
-                return
-            Q_GRASP = SOLVE_GRASP["_q_goal"].copy()
-            SOLVE_HOVER = self._solve_along_line(ACTOR, Q_GRASP, GRASP_POS, HOVER_POS, grasp_rot)
-            if not SOLVE_HOVER.get("ok"):
-                result.update(ok=False, stage="hover", reason=SOLVE_HOVER.get("reason", "IK 失败"))
-                return
-            Q_HOVER = SOLVE_HOVER["_q_goal"].copy()
-
-            # -------- stage 1: hover（张开夹爪移动到 cube 正上方） --------
-            ACTOR.set_gripper_mm(approach_open_mm)
-            Q_NOW = np.array(ACTOR.get_arm_qpos(), dtype=float)
-            DUR = self._start_trajectory(ACTOR, Q_NOW, Q_HOVER, release_on_finish=False)
-            time.sleep(DUR + 0.2)
-
-            # -------- stage 2: descend（垂直下降到抓取位姿） --------
-            Q_NOW = np.array(ACTOR.get_arm_qpos(), dtype=float)
-            DUR = self._start_trajectory(
-                ACTOR, Q_NOW, Q_GRASP, release_on_finish=False
-            )
-            time.sleep(DUR + 0.2)
-
-            # -------- stage 3: close（两指夹紧，靠摩擦真实抓取） --------
-            ACTOR.set_gripper_mm(close_mm)
-            time.sleep(0.4)
-
-            # -------- stage 4: lift（抬升；IK 失败则复用已验证可达的 hover 解） --------
-            LIFT_POS = [GRASP_POS[0], GRASP_POS[1], GRASP_POS[2] + lift_delta_m]
-            SOLVE_LIFT = self._solve_along_line(
-                ACTOR, Q_GRASP, GRASP_POS, LIFT_POS, grasp_rot
-            )
-            Q_LIFT = SOLVE_LIFT["_q_goal"].copy() if SOLVE_LIFT.get("ok") else Q_HOVER
-            Q_NOW = np.array(ACTOR.get_arm_qpos(), dtype=float)
-            DUR = self._start_trajectory(ACTOR, Q_NOW, Q_LIFT, release_on_finish=False)
-            time.sleep(DUR + 0.2)
-
-            result["ok"] = True
-            result["final_pos"] = LIFT_POS
-        except Exception as e:
-            result.update(ok=False, reason=str(e))
-        finally:
-            if MONITOR is not None:
-                MONITOR.stop_recording(
-                    RECORD_ID,
-                    "completed" if result.get("ok") else "failed",
-                    {"ok": result.get("ok"), "reason": result.get("reason", "")},
-                )
-            ACTOR.end_motion()
-
-    def start_loop(self, count: int = 10, record: bool = False) -> dict[str, Any]:
-        """循环 N 次：随机 cube → 抓取；record=True 时每轮都落一条 monitor 记录。"""
-        if getattr(self, "_loop_thread", None) and self._loop_thread.is_alive():
-            return {"ok": False, "reason": "循环已在执行"}
-        self._loop_stop_evt = threading.Event()
-        self._loop_countdown = count
-        self._loop_thread = threading.Thread(
-            target=self._loop_run, args=(count, record), name="arm-loop", daemon=True
-        )
-        self._loop_thread.start()
-        return {"ok": True, "count": count, "recording": record}
-
-    def stop_loop(self) -> dict[str, Any]:
-        if getattr(self, "_loop_stop_evt", None) is not None:
-            self._loop_stop_evt.set()
-        return {"ok": True, "loop": False}
-
-    def replay_record(self, record_id: str) -> dict[str, Any]:
-        """按记录的关节轨迹回放（后台线程执行，立即返回帧数与时长）。"""
-        MONITOR = LogicSystem.getInstance().get(MonitorSimulateManager)
-        try:
-            RECORD = MONITOR.get_record(record_id)
-        except KeyError:
-            return {"ok": False, "reason": f"记录 {record_id} 不存在"}
-        FRAMES = RECORD.get("frames") or []
-        if not FRAMES:
-            return {"ok": False, "reason": "记录没有帧数据"}
-        if not self.actor.begin_motion():
-            return {"ok": False, "reason": "已有运动在执行"}
-
-        STEPS = len(FRAMES)
-        DURATION = round((STEPS - 1) / 30.0, 2)
-
-        CUBE = LogicSystem.getInstance().get(CubeSimulateManager).get_cube_by_id(0)
-
-        def run() -> None:
-            ACTOR = self.actor
-            try:
-                for FRAME in FRAMES:
-                    if self._task_stop_event.is_set():
-                        return
-                    ANGLES = FRAME.get("angles_deg") or []
-                    if len(ANGLES) == 6:
-                        ACTOR.set_angles(*ANGLES, _from_ik=True)
-                    ACTOR.set_gripper_mm(float(FRAME.get("gripper_mm", 0.0)))
-                    CUBE_POS = FRAME.get("cube_pos")
-                    if CUBE is not None and CUBE_POS:
-                        CUBE.set_pose(list(CUBE_POS))
-                        CUBE_ROT = FRAME.get("cube_rot")
-                        if CUBE_ROT:
-                            CUBE.set_rotation(list(CUBE_ROT))
-                        CUBE.apply_to_sim()  # 位置每帧都变，会同时清零速度
-                    time.sleep(1.0 / 30.0)
-            finally:
-                ACTOR.end_motion()
-
-        threading.Thread(target=run, name="arm-replay", daemon=True).start()
-        return {"ok": True, "steps": STEPS, "duration_s": DURATION}
-
-    def _loop_run(self, count: int, record: bool) -> None:
-        """循环体：randomize_cube → move_to_cube。"""
-        stop_evt = self._loop_stop_evt
-        for i in range(count):
-            if stop_evt.is_set():
-                break
-            LogicSystem.getInstance().get(CubeSimulateManager).randomize_cube()
-            self.move_to_cube(record=record)
-            wait_start = 5.0
-            while not self.actor.motion_busy and wait_start > 0:
-                if stop_evt.is_set():
-                    return
-                time.sleep(0.05)
-                wait_start -= 0.05
-            timeout = 60
-            while self.actor.motion_busy and timeout > 0:
-                if stop_evt.is_set():
-                    return
-                time.sleep(0.2)
-                timeout -= 0.2

@@ -9,10 +9,11 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any, Optional
 
-from function.LogicSystem import BaseService
+from function.LogicSystem import BaseService, LogicSystem
 
 if TYPE_CHECKING:
     from simulate.arm_simulate.arm_actor import ArmActor
+    from simulate.arm_simulate.arm_manager import ArmSimulateManager
     from simulate.cube_simulate.cube_actor import CubeActor
 
 RECORD_PREFIX = "_IK_motion_"
@@ -30,6 +31,8 @@ class MonitorSimulateManager(BaseService):
         self._next_index: int = 1
         self._record_threads: dict[str, threading.Thread] = {}
         self._record_stops: dict[str, threading.Event] = {}
+        self._replay_thread: Optional[threading.Thread] = None
+        self._replay_stop: threading.Event = threading.Event()
 
     def init(self, *args: Any, **kwargs: Any) -> None:
         """创建存储目录，并把上次运行保存的记录重新加载到内存。"""
@@ -58,7 +61,11 @@ class MonitorSimulateManager(BaseService):
                 self._records[record["id"]] = record
 
     def unload(self) -> None:
-        # 先停止采样线程，再清空内存索引；磁盘记录保留，下次 init 自动恢复。
+        # 先停止采样与回放线程，再清空内存索引；磁盘记录保留，下次 init 自动恢复。
+        self._replay_stop.set()
+        if self._replay_thread is not None:
+            self._replay_thread.join(timeout=2.0)
+            self._replay_thread = None
         for RECORD_ID in list(self._record_stops):
             self.stop_recording(RECORD_ID, "stopped", {"reason": "monitor unload"})
         with self._lock:
@@ -99,6 +106,62 @@ class MonitorSimulateManager(BaseService):
         return payload
 
     # ---------- 其他 ----------
+    def replay_record(self, record_id: str) -> dict[str, Any]:
+        """按记录帧回放机械臂与方块状态。"""
+        from simulate.arm_simulate.arm_manager import ArmSimulateManager
+
+        if self._replay_thread is not None and self._replay_thread.is_alive():
+            return {"ok": False, "reason": "已有记录正在回放"}
+        try:
+            RECORD = self.get_record(record_id)
+        except KeyError:
+            return {"ok": False, "reason": f"记录 {record_id} 不存在"}
+        FRAMES = RECORD.get("frames") or []
+        if not FRAMES:
+            return {"ok": False, "reason": "记录没有帧数据"}
+
+        ARM_MANAGER = LogicSystem.getInstance().get(ArmSimulateManager)
+        if not ARM_MANAGER.begin_motion():
+            return {"ok": False, "reason": "已有运动在执行"}
+
+        self._replay_stop.clear()
+        self._replay_thread = threading.Thread(
+            target=self._replay_frames,
+            args=(FRAMES, ARM_MANAGER),
+            name="monitor-replay",
+            daemon=True,
+        )
+        self._replay_thread.start()
+        STEPS = len(FRAMES)
+        return {"ok": True, "steps": STEPS, "duration_s": round((STEPS - 1) / 30.0, 2)}
+
+    def _replay_frames(
+        self,
+        frames: list[dict[str, Any]],
+        arm_manager: "ArmSimulateManager",
+    ) -> None:
+        from simulate.cube_simulate.cube_simulate_manager import CubeSimulateManager
+
+        CUBE_MANAGER = LogicSystem.getInstance().get(CubeSimulateManager)
+        try:
+            for FRAME in frames:
+                if self._replay_stop.is_set():
+                    return
+                ANGLES = FRAME.get("angles_deg") or []
+                if len(ANGLES) == 6:
+                    arm_manager.set_motion_angles(*ANGLES)
+                arm_manager.set_gripper(float(FRAME.get("gripper_mm", 0.0)))
+                CUBE_POS = FRAME.get("cube_pos")
+                if CUBE_POS:
+                    CUBE_ROT = FRAME.get("cube_rot")
+                    CUBE_MANAGER.set_cube_pose(
+                        list(CUBE_POS),
+                        list(CUBE_ROT) if CUBE_ROT else None,
+                    )
+                self._replay_stop.wait(1.0 / 30.0)
+        finally:
+            arm_manager.end_motion()
+
     def _write_record(self, record: dict) -> None:
         """调用方需持有锁；JSON 只存图像相对路径，JPEG 单独保存。"""
         record_dir = self._storage_dir / record["id"]

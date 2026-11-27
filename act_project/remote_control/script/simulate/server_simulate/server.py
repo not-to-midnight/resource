@@ -13,6 +13,7 @@ from simulate.arm_simulate.arm_actor import ArmActor
 from simulate.arm_simulate.arm_manager import ArmSimulateManager
 from simulate.arm_simulate.motion.ik import rpy_to_matrix
 from simulate.cube_simulate.cube_simulate_manager import CubeSimulateManager
+from simulate.grasp_simulate.grasp_simulate_manager import GraspSimulateManager
 from simulate.monitor_simulate.monitor_simulate_manager import MonitorSimulateManager
 
 
@@ -126,7 +127,7 @@ class StreamHandler(BaseHTTPRequestHandler):
         except ValueError:
             count = 10
         record = query.get("record", ["0"])[0] != "0"
-        result = LogicSystem.getInstance().get(ArmSimulateManager).start_loop(count, record)
+        result = LogicSystem.getInstance().get(GraspSimulateManager).start_loop(count, record)
         body = json.dumps(result).encode()
         self.send_response(200 if result.get("ok") else 400)
         self.send_header("Content-Type", "application/json")
@@ -135,7 +136,7 @@ class StreamHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _loop_stop(self) -> None:
-        body = json.dumps(LogicSystem.getInstance().get(ArmSimulateManager).stop_loop()).encode()
+        body = json.dumps(LogicSystem.getInstance().get(GraspSimulateManager).stop_loop()).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -208,9 +209,11 @@ class StreamHandler(BaseHTTPRequestHandler):
     def _reset(self) -> None:
         status = 200
         try:
-            manager = LogicSystem.getInstance().get(ArmSimulateManager)
-            manager.reset()
-            body = {"ok": True, "state": manager.get_state()}
+            ARM_MANAGER = LogicSystem.getInstance().get(ArmSimulateManager)
+            CUBE_MANAGER = LogicSystem.getInstance().get(CubeSimulateManager)
+            ARM_MANAGER.reset()
+            CUBE_MANAGER.reset()
+            body = {"ok": True, "state": ARM_MANAGER.get_state()}
         except RuntimeError as e:
             status = 400
             body = {"ok": False, "reason": str(e)}
@@ -258,7 +261,7 @@ class StreamHandler(BaseHTTPRequestHandler):
         """/move?cube=1&gripper=10，或显式传入 pos/rpy/rot。
 
         rpy 为固定轴 Roll/Pitch/Yaw（度），旋转矩阵顺序为 Rz @ Ry @ Rx；
-        cube=1 由 ArmManager 读取 Cube 当前实际位姿并匹配夹爪朝向。
+        cube=1 由 GraspSimulateManager 读取 Cube 当前实际位姿并匹配夹爪朝向。
         """
         query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
         body = {"ok": False, "reason": ""}
@@ -271,7 +274,9 @@ class StreamHandler(BaseHTTPRequestHandler):
             if mgr is None:
                 body["reason"] = "ArmSimulateManager 未注册到 LogicSystem"
             elif query.get("cube", ["0"])[0] == "1":
-                result = mgr.move_to_cube(gripper_mm, record=record)
+                result = LogicSystem.getInstance().get(GraspSimulateManager).move_to_cube(
+                    gripper_mm, record=record
+                )
                 body = {"ok": result.get("ok", False), "reason": result.get("reason", ""),
                         "ik": result}
             else:
@@ -360,7 +365,7 @@ class StreamHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _replay_record(self, record_id: str) -> None:
-        result = LogicSystem.getInstance().get(ArmSimulateManager).replay_record(record_id)
+        result = LogicSystem.getInstance().get(MonitorSimulateManager).replay_record(record_id)
         body = json.dumps({"ok": result.get("ok", False), **result}).encode()
         self.send_response(200 if result.get("ok") else 400)
         self.send_header("Content-Type", "application/json")

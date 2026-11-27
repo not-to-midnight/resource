@@ -114,6 +114,7 @@ def default_services() -> List[Type[BaseService]]:
     from simulate.arm_simulate.arm_manager import ArmSimulateManager
     from simulate.cube_simulate.cube_simulate_manager import CubeSimulateManager
     from simulate.env_simulate.env_simulate_manager import EnvSimulateManager
+    from simulate.grasp_simulate.grasp_simulate_manager import GraspSimulateManager
     from simulate.monitor_simulate.monitor_simulate_manager import MonitorSimulateManager
     from simulate.server_simulate.server_simulate_manager import ServerSimulateManager
 
@@ -121,6 +122,7 @@ def default_services() -> List[Type[BaseService]]:
         ArmSimulateManager,
         CubeSimulateManager,
         EnvSimulateManager,
+        GraspSimulateManager,
         MonitorSimulateManager,
         ServerSimulateManager,
     ]

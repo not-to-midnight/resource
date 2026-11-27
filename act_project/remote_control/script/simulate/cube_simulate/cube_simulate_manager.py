@@ -69,7 +69,7 @@ class CubeSimulateManager(BaseService):
             cube.set_env(env)
 
     def set_cube_pose(self, pos: list[float], rot: Optional[list[float]] = None, cube_id: int = 0) -> None:
-        """把指定 CubeActor 的内存态位姿更新掉（不推仿真 qpos，那是 ArmManager 的事）。"""
+        """更新指定方块的内存态位姿，由渲染循环统一写入仿真。"""
         CUBE = self.get_cube_by_id(cube_id)
         CUBE.set_pose(list(pos))
         if rot is not None:
@@ -134,9 +134,6 @@ class CubeSimulateManager(BaseService):
         ROT = self._random_yaw_quaternion()
         CUBE.set_pose(POS)
         CUBE.set_rotation(ROT)
-        CUBE.apply_to_sim()
-        if self._env is not None:
-            self._env.forward()
 
         W, X, Y, Z = ROT
         YAW_DEG = round(
