@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>四元数 (Quaternion) 旋转演示</title>
+<style>
+    body { background:#1b1d21; color:#e6e8eb; font-family:"Segoe UI",system-ui,sans-serif;
+           display:flex; flex-direction:column; align-items:center; gap:16px; margin:20px 0 32px; }
+    h2 { margin:0; font-size:17px; font-weight:600; letter-spacing:.5px; }
+    .wrap { display:flex; gap:18px; }
+    canvas { background:#22262c; border:1px solid #3a4048; border-radius:12px; }
+    .panel { background:#262a30; border:1px solid #3a4048; border-radius:12px;
+             padding:14px 16px; width:360px; box-sizing:border-box; font-size:13px; }
+    .panel h3 { margin:0 0 10px; font-size:13px; font-weight:600; color:#4ea1ff; letter-spacing:.5px; }
+    .panel h4 { margin:14px 0 6px; font-size:12px; font-weight:600; color:#ff8f5e; letter-spacing:.5px; }
+    .row { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
+    .name { width:48px; flex:none; font-size:12px; color:#b5cea8; }
+    .name.q { color:#dcdcaa; font-family:Consolas,monospace; width:22px; text-align:center; }
+    .row input[type=range] { flex:1; min-width:0; }
+    .row.slider-row input[type=number] { width:58px; flex:none; }
+    input[type=number] { flex:1; background:#1b1d21; border:1px solid #4a525c;
+                         color:#b5cea8; border-radius:5px; padding:4px 7px; font-size:12px;
+                         font-family:Consolas,monospace; text-align:right; }
+    input[type=number]:focus { outline:none; border-color:#4ea1ff; }
+    .unit { flex:none; font-size:11px; color:#8b939d; width:16px; }
+    .divider { border:none; border-top:1px dashed #3a4048; margin:12px 0; }
+    .matrix { display:inline-block; padding:4px 10px; background:#1b1d21; border-radius:6px;
+              font-family:Consolas,monospace; font-size:11px; color:#ce9178; line-height:1.5;
+              border:1px solid #3a4048; }
+    .mrow { text-align:right; }
+    .mrow span { display:inline-block; width:48px; }
+    .result { font-family:Consolas,monospace; color:#98c379; font-size:12px; }
+    .result .w { color:#dcdcaa; }
+    .result .v { color:#dcdcaa; }
+    .deadlock-badge { display:inline-block; padding:2px 8px; border-radius:10px;
+                      font-size:11px; font-weight:600; }
+    .deadlock-no  { background:#1e4a2e; color:#98c379; }
+    .deadlock-yes { background:#4a1e1e; color:#ff6b6b; }
+    .btn { background:#1e4a7a; color:#a0d0ff; border:1px solid #2a5c94; border-radius:5px;
+           padding:5px 12px; cursor:pointer; font-size:12px; font-family:inherit; }
+    .btn:hover { background:#2a5c94; }
+    .btn:active { background:#163b64; }
+    .formula { font-size:11px; color:#8b939d; line-height:1.55; font-family:Consolas,monospace; }
+    .formula code { color:#c678dd; }
+    .note { font-size:11px; color:#6e7681; margin-top:6px; line-height:1.4; }
+</style>
+</head>
+<body>
+
+<h2>四元数旋转演示 — 与欧拉角对比</h2>
+
+<div class="wrap">
+    <canvas id="canvas" width="400" height="360"></canvas>
+
+    <div class="panel">
+        <h3>四元数 <code style="color:#dcdcaa">q = w + xi + yj + zk</code></h3>
+
+        <h4>欧拉角滑块（外旋 XYZ，驱动四元数）</h4>
+        <div class="row slider-row">
+            <span class="name">Roll</span>
+            <input type="range" id="s-roll" min="-180" max="180" step="1" value="0">
+            <input type="number" id="n-roll" min="-180" max="180" step="1" value="0">
+            <span class="unit">°</span>
+        </div>
+        <div class="row slider-row">
+            <span class="name">Pitch</span>
+            <input type="range" id="s-pitch" min="-90" max="90" step="1" value="0">
+            <input type="number" id="n-pitch" min="-90" max="90" step="1" value="0">
+            <span class="unit">°</span>
+        </div>
+        <div class="row slider-row">
+            <span class="name">Yaw</span>
+            <input type="range" id="s-yaw" min="-180" max="180" step="1" value="0">
+            <input type="number" id="n-yaw" min="-180" max="180" step="1" value="0">
+            <span class="unit">°</span>
+        </div>
+
+        <h4>轴角（θ 绕 [ux,uy,uz]）带滑块</h4>
+        <div class="row slider-row">
+            <span class="name">θ</span>
+            <input type="range" id="s-ang" min="-180" max="180" step="1" value="0">
+            <input type="number" id="n-ang" min="-180" max="180" step="1" value="0">
+            <span class="unit">°</span>
+        </div>
+        <div class="row slider-row">
+            <span class="name">ux</span>
+            <input type="range" id="s-ux" min="-1" max="1" step="0.05" value="0">
+            <input type="number" id="n-ux" min="-1" max="1" step="0.05" value="0">
+        </div>
+        <div class="row slider-row">
+            <span class="name">uy</span>
+            <input type="range" id="s-uy" min="-1" max="1" step="0.05" value="0">
+            <input type="number" id="n-uy" min="-1" max="1" step="0.05" value="0">
+        </div>
+        <div class="row slider-row">
+            <span class="name">uz</span>
+            <input type="range" id="s-uz" min="-1" max="1" step="0.05" value="1">
+            <input type="number" id="n-uz" min="-1" max="1" step="0.05" value="1">
+        </div>
+        <div class="row" style="gap:6px">
+            <button class="btn" id="apply-axis">应用轴角</button>
+            <button class="btn" id="btn-reset" style="background:#2d3a4a;border-color:#3d4f63;color:#b5cea8">重置</button>
+        </div>
+
+        <h4>直接输 w,x,y,z（精细控制）</h4>
+        <div class="row">
+            <span class="name q">w</span>
+            <input type="number" id="qw" value="1" step="0.01">
+            <span class="name q">x</span>
+            <input type="number" id="qx" value="0" step="0.01">
+        </div>
+        <div class="row">
+            <span class="name q">y</span>
+            <input type="number" id="qy" value="0" step="0.01">
+            <span class="name q">z</span>
+            <input type="number" id="qz" value="0" step="0.01">
+        </div>
+
+        <h4>归一化 q̂（单位四元数）</h4>
+        <div class="result" id="qn">-</div>
+        <div class="note">‖q‖ = √(w²+x²+y²+z²)，实际旋转必须用单位四元数</div>
+    </div>
+
+    <div class="panel">
+        <h3>实时推导</h3>
+
+        <h4>欧拉角（外旋 XYZ，从四元数反解）</h4>
+        <div class="row"><span class="name">Roll</span><span class="result" id="roll-out">-</span><span class="unit">°</span></div>
+        <div class="row"><span class="name">Pitch</span><span class="result" id="pitch-out">-</span><span class="unit">°</span></div>
+        <div class="row"><span class="name">Yaw</span><span class="result" id="yaw-out">-</span><span class="unit">°</span></div>
+
+        <h4>万向节死锁？</h4>
+        <div id="deadlock" class="deadlock-badge deadlock-no">不会死锁</div>
+        <div class="note" id="deadlock-note" style="margin-top:6px">
+            四元数天然携带 4 个自由度（单位约束后剩 3 个），数学上永远不会丢自由度。
+            只有把四元数强行"翻译"回欧拉角时，在 Pitch=±90° 附近会观察到欧拉角跳变——
+            但飞机本身姿态是**连续**的，没有任何物理上的死锁。
+        </div>
+
+        <h4>旋转矩阵 R（3×3）</h4>
+        <div class="matrix" id="mat">
+            <div class="mrow"><span>-</span><span>-</span><span>-</span></div>
+            <div class="mrow"><span>-</span><span>-</span><span>-</span></div>
+            <div class="mrow"><span>-</span><span>-</span><span>-</span></div>
+        </div>
+
+        <h4>q⁻¹ (逆，相当于反向旋转)</h4>
+        <div class="result" id="qinverse">-</div>
+
+        <h4>关键公式</h4>
+        <div class="formula">
+            <code>θ + u⃗</code> → <code>q = cos(θ/2) + sin(θ/2)·u⃗</code><br>
+            <code>q⁻¹ = (w - xi - yj - zk) / ‖q‖²</code><br>
+            <code>p' = q·p·q⁻¹</code>（把点 p 按 q 旋转）
+        </div>
+    </div>
+</div>
+
+<!-- ---------------- 3D 渲染复用 ---------------- -->
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+const faces = [];
+const addFace = (pts, color) => faces.push({ pts, color });
+
+function extrude(poly, off, color, sideColor) {
+    const top = poly.map(p => [p[0]+off[0], p[1]+off[1], p[2]+off[2]]);
+    addFace(top, color);
+    addFace(poly.slice().reverse(), color);
+    for (let i = 0; i < poly.length; i++) {
+        const j = (i+1) % poly.length;
+        addFace([poly[i], poly[j], top[j], top[i]], sideColor || color);
+    }
+}
+function tube(z0, z1, r0, r1, seg, color, capColor) {
+    const ring = (z, r) => Array.from({length: seg}, (_, i) => {
+        const a = i/seg*Math.PI*2; return [Math.cos(a)*r, Math.sin(a)*r, z];
+    });
+    const A = ring(z0, r0), B = ring(z1, r1);
+    for (let i = 0; i < seg; i++) {
+        const j = (i+1) % seg; addFace([A[i], A[j], B[j], B[i]], color);
+    }
+    addFace(A.slice().reverse(), capColor || color);
+    addFace(B, capColor || color);
+}
+const BODY='#c9d3e0', BODY_D='#9fadc0', WING='#4ea1ff', WING_D='#2f6fb5', FIN='#ff8f5e', GLASS='#1d3f66';
+tube(-1.25, 0.85, 0.26, 0.26, 8, BODY, BODY_D);
+tube(0.85, 1.55, 0.26, 0.03, 8, BODY, BODY_D);
+tube(-1.55, -1.25, 0.05, 0.26, 8, BODY, BODY_D);
+tube(0.28, 0.60, 0.272, 0.262, 8, GLASS, GLASS);
+extrude([[-0.10,-0.02,0.45],[1.55,-0.02,0.00],[1.55,-0.02,-0.16],[-0.10,-0.02,-0.42]], [0,0.07,0], WING, WING_D);
+extrude([[0.10,-0.02,0.45],[-1.55,-0.02,0.00],[-1.55,-0.02,-0.16],[0.10,-0.02,-0.42]], [0,0.07,0], WING, WING_D);
+extrude([[-0.06,-0.02,-1.12],[0.62,-0.02,-1.28],[0.62,-0.02,-1.42],[-0.06,-0.02,-1.36]], [0,0.06,0], WING, WING_D);
+extrude([[0.06,-0.02,-1.12],[-0.62,-0.02,-1.28],[-0.62,-0.02,-1.42],[0.06,-0.02,-1.36]], [0,0.06,0], WING, WING_D);
+extrude([[-0.03,0.15,-1.05],[-0.03,0.78,-1.35],[-0.03,0.78,-1.50],[-0.03,0.15,-1.48]], [0.06,0,0], FIN, FIN);
+
+/* ---------------- 四元数库 ---------------- */
+const qlib = {
+    normalize(q) {
+        const n = Math.hypot(q.w, q.x, q.y, q.z) || 1;
+        return { w: q.w/n, x: q.x/n, y: q.y/n, z: q.z/n };
+    },
+    inverse(q) {
+        const n2 = q.w*q.w + q.x*q.x + q.y*q.y + q.z*q.z || 1;
+        return { w:  q.w/n2, x: -q.x/n2, y: -q.y/n2, z: -q.z/n2 };
+    },
+    // 外旋 XYZ：先 Roll(X) 再 Pitch(Y) 再 Yaw(Z)，对应 q = q_yaw * q_pitch * q_roll
+    fromEulerXYZ(roll, pitch, yaw) {
+        const r = roll/2, p = pitch/2, y = yaw/2;
+        const cr = Math.cos(r), sr = Math.sin(r);
+        const cp = Math.cos(p), sp = Math.sin(p);
+        const cy = Math.cos(y), sy = Math.sin(y);
+        return this.normalize({
+            w: cr*cp*cy + sr*sp*sy,
+            x: sr*cp*cy - cr*sp*sy,
+            y: cr*sp*cy + sr*cp*sy,
+            z: cr*cp*sy - sr*sp*cy,
+        });
+    },
+    fromAxisAngle(ux, uy, uz, angleDeg) {
+        const a = angleDeg * Math.PI / 180;
+        const n = Math.hypot(ux, uy, uz) || 1;
+        ux /= n; uy /= n; uz /= n;
+        const h = a/2, s = Math.sin(h);
+        return { w: Math.cos(h), x: ux*s, y: uy*s, z: uz*s };
+    },
+    // 从单位四元数反解外旋 XYZ 欧拉角
+    toEulerXYZ(q) {
+        const {w,x,y,z} = q;
+        // Pitch = asin(2(wy - zx))
+        const sp = 2*(w*y - z*x);
+        let pitch;
+        if (Math.abs(sp) >= 1 - 1e-6) {
+            pitch = Math.sign(sp) * Math.PI/2; // 万向节锁死点
+        } else {
+            pitch = Math.asin(sp);
+        }
+        // Roll
+        const sr_cp = 2*(w*x + y*z);
+        const cr_cp = 1 - 2*(x*x + y*y);
+        const roll = Math.atan2(sr_cp, cr_cp);
+        // Yaw
+        const sy_cp = 2*(w*z + x*y);
+        const cy_cp = 1 - 2*(y*y + z*z);
+        const yaw = Math.atan2(sy_cp, cy_cp);
+        return { roll, pitch, yaw };
+    },
+    // 四元数旋转矩阵 R(q)，用于把点从机体坐标变世界坐标
+    toMatrix(q) {
+        const {w,x,y,z} = q;
+        const xx=x*x, yy=y*y, zz=z*z;
+        const xy=x*y, xz=x*z, yz=y*z;
+        const wx=w*x, wy=w*y, wz=w*z;
+        return [
+            [1-2*(yy+zz),   2*(xy-wz),   2*(xz+wy)],
+            [  2*(xy+wz), 1-2*(xx+zz),   2*(yz-wx)],
+            [  2*(xz-wy),   2*(yz+wx), 1-2*(xx+yy)],
+        ];
+    },
+    rotByMatrix(v, m) {
+        const [x, y, z] = v;
+        return [
+            m[0][0]*x + m[0][1]*y + m[0][2]*z,
+            m[1][0]*x + m[1][1]*y + m[1][2]*z,
+            m[2][0]*x + m[2][1]*y + m[2][2]*z,
+        ];
+    },
+};
+
+/* ---------------- 渲染 ---------------- */
+let q = { w: 1, x: 0, y: 0, z: 0 };
+const SCALE = 300, DIST = 4.2, CX = W/2, CY = H/2;
+const CAM = -0.30;
+const cosC = Math.cos(CAM), sinC = Math.sin(CAM);
+const LX = 0.35, LY = 0.55, LZ = 0.76;
+
+function shade(hex, k) {
+    const n = parseInt(hex.slice(1), 16);
+    const r = Math.min(255, Math.round(((n>>16)&255)*k));
+    const g = Math.min(255, Math.round(((n>>8)&255)*k));
+    const b = Math.min(255, Math.round((n&255)*k));
+    return `rgb(${r},${g},${b})`;
+}
+function fmt(v) {
+    if (Math.abs(v) < 1e-4) return '0';
+    return v.toFixed(3);
+}
+function sign4(q) {
+    const parts = [`${fmt(q.w)}`,`${fmt(q.x)}`,`${fmt(q.y)}`,`${fmt(q.z)}`];
+    return `<span class="w">${parts[0]}</span> + <span class="v">${parts[1]}i + ${parts[2]}j + ${parts[3]}k</span>`;
+}
+
+function draw() {
+    ctx.clearRect(0, 0, W, H);
+    // 渲染用单位四元数
+    const qh = qlib.normalize(q);
+    const m = qlib.toMatrix(qh);
+
+    function toCam(v) {
+        // 先按四元数旋转（外旋，绕世界固定轴）
+        let r = qlib.rotByMatrix(v, m);
+        // 固定相机俯角
+        let t = r[1]*cosC - r[2]*sinC;
+        r[2] = r[1]*sinC + r[2]*cosC;
+        r[1] = t;
+        return r;
+    }
+    function project(v) {
+        const f = SCALE / Math.max(v[2] + DIST, 0.2);
+        return [CX + v[0]*f, CY - v[1]*f];
+    }
+
+    const list = faces.map(f => {
+        const rp = f.pts.map(toCam);
+        const sp = rp.map(project);
+        let zsum = 0; for (const v of rp) zsum += v[2];
+        const a=rp[0], b=rp[1], c=rp[2];
+        const u=[b[0]-a[0], b[1]-a[1], b[2]-a[2]];
+        const w=[c[0]-a[0], c[1]-a[1], c[2]-a[2]];
+        let nx=u[1]*w[2]-u[2]*w[1], ny=u[2]*w[0]-u[0]*w[2], nz=u[0]*w[1]-u[1]*w[0];
+        const nl = Math.hypot(nx,ny,nz) || 1;
+        const d = Math.abs((nx*LX + ny*LY + nz*LZ)/nl);
+        return { sp, z: zsum/rp.length, fill: shade(f.color, 0.42 + 0.58*d) };
+    });
+    list.sort((A,B) => B.z - A.z);
+    for (const f of list) {
+        ctx.beginPath();
+        ctx.moveTo(f.sp[0][0], f.sp[0][1]);
+        for (let i=1;i<f.sp.length;i++) ctx.lineTo(f.sp[i][0], f.sp[i][1]);
+        ctx.closePath(); ctx.fillStyle = f.fill; ctx.fill();
+        ctx.strokeStyle = 'rgba(10,12,16,0.35)'; ctx.lineWidth = 0.8; ctx.stroke();
+    }
+
+    // ---- 更新右侧面板 ----
+    const qn = qlib.normalize(q);
+    document.getElementById('qn').innerHTML = sign4(qn);
+
+    const eu = qlib.toEulerXYZ(qn);
+    document.getElementById('roll-out').textContent  = fmt(eu.roll  *180/Math.PI) + '°';
+    document.getElementById('pitch-out').textContent = fmt(eu.pitch *180/Math.PI) + '°';
+    document.getElementById('yaw-out').textContent   = fmt(eu.yaw   *180/Math.PI) + '°';
+
+    // 死锁提示：检测 pitch 是否接近 ±90°（这是欧拉角的极限，不是四元数的极限）
+    const pDeg = eu.pitch * 180/Math.PI;
+    const dEl  = document.getElementById('deadlock');
+    if (Math.abs(Math.abs(pDeg) - 90) < 0.5) {
+        dEl.className = 'deadlock-badge deadlock-yes';
+        dEl.textContent = '欧拉角会死锁，但四元数不会';
+    } else {
+        dEl.className = 'deadlock-badge deadlock-no';
+        dEl.textContent = '不会死锁';
+    }
+
+    const matEl = document.getElementById('mat');
+    matEl.innerHTML = m.map(row =>
+        `<div class="mrow">${row.map(v => `<span>${fmt(v)}</span>`).join('')}</div>`
+    ).join('');
+
+    const qi = qlib.inverse(qn);
+    document.getElementById('qinverse').innerHTML = sign4(qi);
+}
+
+/* ---------------- 控件绑定 ---------------- */
+const ids = {
+    eulerRollS: document.getElementById('s-roll'),
+    eulerRollN: document.getElementById('n-roll'),
+    eulerPitchS: document.getElementById('s-pitch'),
+    eulerPitchN: document.getElementById('n-pitch'),
+    eulerYawS: document.getElementById('s-yaw'),
+    eulerYawN: document.getElementById('n-yaw'),
+
+    axisAngS: document.getElementById('s-ang'),
+    axisAngN: document.getElementById('n-ang'),
+    axisUxS:  document.getElementById('s-ux'),
+    axisUxN:  document.getElementById('n-ux'),
+    axisUyS:  document.getElementById('s-uy'),
+    axisUyN:  document.getElementById('n-uy'),
+    axisUzS:  document.getElementById('s-uz'),
+    axisUzN:  document.getElementById('n-uz'),
+};
+
+function readQ() {
+    return {
+        w: parseFloat(document.getElementById('qw').value) || 0,
+        x: parseFloat(document.getElementById('qx').value) || 0,
+        y: parseFloat(document.getElementById('qy').value) || 0,
+        z: parseFloat(document.getElementById('qz').value) || 0,
+    };
+}
+function writeQ(q_) {
+    document.getElementById('qw').value = q_.w.toFixed(4);
+    document.getElementById('qx').value = q_.x.toFixed(4);
+    document.getElementById('qy').value = q_.y.toFixed(4);
+    document.getElementById('qz').value = q_.z.toFixed(4);
+}
+
+// 给定 q，把所有滑块/数字框同步为当前值（除了触发源）
+function syncAllFromQ() {
+    const qh = qlib.normalize(q);
+    writeQ(qh);
+    // 反解欧拉角
+    const eu = qlib.toEulerXYZ(qh);
+    const rD = eu.roll  *180/Math.PI;
+    const pD = eu.pitch *180/Math.PI;
+    const yD = eu.yaw   *180/Math.PI;
+    // 欧拉角滑块/数字框同步
+    ids.eulerRollS.value  = clamp(rD, -180, 180);
+    ids.eulerRollN.value  = rD.toFixed(1);
+    ids.eulerPitchS.value = clamp(pD, -90,  90);
+    ids.eulerPitchN.value = pD.toFixed(1);
+    ids.eulerYawS.value   = clamp(yD, -180, 180);
+    ids.eulerYawN.value   = yD.toFixed(1);
+    // 反解轴角
+    const ang = 2 * Math.acos(Math.min(1, Math.abs(qh.w))) * 180/Math.PI;
+    const k   = (qh.w >= 0 ? 1 : -1);   // 方向一致
+    const vLen = Math.hypot(qh.x, qh.y, qh.z);
+    if (vLen < 1e-6) {
+        ids.axisAngS.value = 0; ids.axisAngN.value = 0;
+        ids.axisUxS.value = 0; ids.axisUxN.value = 0;
+        ids.axisUyS.value = 0; ids.axisUyN.value = 0;
+        ids.axisUzS.value = 1; ids.axisUzN.value = 1;
+    } else {
+        const ax = qh.x / vLen * k, ay = qh.y / vLen * k, az = qh.z / vLen * k;
+        ids.axisAngS.value = clamp(ang, -180, 180);
+        ids.axisAngN.value = ang.toFixed(1);
+        ids.axisUxS.value  = clamp(ax, -1, 1);
+        ids.axisUxN.value  = ax.toFixed(2);
+        ids.axisUyS.value  = clamp(ay, -1, 1);
+        ids.axisUyN.value  = ay.toFixed(2);
+        ids.axisUzS.value  = clamp(az, -1, 1);
+        ids.axisUzN.value  = az.toFixed(2);
+    }
+}
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+// ---- 1) 欧拉角滑块/数字框 → q
+function bindEuler(name) {
+    const sl = ids['euler' + name + 'S'];
+    const nm = ids['euler' + name + 'N'];
+    const isPitch = name === 'Pitch';
+    const onChange = () => {
+        // 优先读滑块值（滑块 input 先于数字框更新）
+        let v = parseFloat(sl.value) || parseFloat(nm.value) || 0;
+        // Pitch 物理锁定 ±90°，Roll/Yaw 允许无限范围
+        if (isPitch) {
+            v = clamp(v, -90, 90);
+            sl.min = -90; sl.max = 90;
+        } else {
+            if (v > parseFloat(sl.max)) sl.max = Math.ceil(v / 30) * 30;
+            if (v < parseFloat(sl.min)) sl.min = Math.floor(v / 30) * 30;
+        }
+        sl.value = v;
+        nm.value = v;
+        q = qlib.fromEulerXYZ(
+            parseFloat(ids.eulerRollN.value)  *Math.PI/180,
+            parseFloat(ids.eulerPitchN.value) *Math.PI/180,
+            parseFloat(ids.eulerYawN.value)   *Math.PI/180,
+        );
+        syncAllFromQ(); draw();
+    };
+    sl.addEventListener('input',  onChange);
+    nm.addEventListener('input',  () => { sl.value = nm.value; onChange(); });
+}
+bindEuler('Roll');
+bindEuler('Pitch');
+bindEuler('Yaw');
+
+// ---- 2) wxyz 数字框 → q
+['qw','qx','qy','qz'].forEach(id => {
+    document.getElementById(id).addEventListener('input', () => {
+        q = readQ(); syncAllFromQ(); draw();
+    });
+});
+
+// ---- 3) 轴角滑块 + 应用按钮 → q
+function readAxis() {
+    return {
+        ang: parseFloat(ids.axisAngN.value) || 0,
+        ux:  parseFloat(ids.axisUxN.value)  || 0,
+        uy:  parseFloat(ids.axisUyN.value)  || 0,
+        uz:  parseFloat(ids.axisUzN.value)  || 0,
+    };
+}
+function bindAxisPair(sl, nm) {
+    sl.addEventListener('input', () => { nm.value = sl.value; });
+    nm.addEventListener('input', () => { sl.value = nm.value; });
+}
+bindAxisPair(ids.axisAngS, ids.axisAngN);
+bindAxisPair(ids.axisUxS,  ids.axisUxN);
+bindAxisPair(ids.axisUyS,  ids.axisUyN);
+bindAxisPair(ids.axisUzS,  ids.axisUzN);
+
+function applyAxis() {
+    const a = readAxis();
+    q = qlib.fromAxisAngle(a.ux, a.uy, a.uz, a.ang);
+    syncAllFromQ(); draw();
+}
+let axisDebounce;
+function applyAxisLive() {
+    clearTimeout(axisDebounce);
+    axisDebounce = setTimeout(applyAxis, 16);   // 防抖 16ms ≈ 60fps
+}
+// 轴角滑块/数字框实时联动（带防抖）
+ids.axisAngS.addEventListener('input', applyAxisLive);
+ids.axisAngN.addEventListener('input', () => { ids.axisAngS.value = ids.axisAngN.value; applyAxisLive(); });
+ids.axisUxS .addEventListener('input', applyAxisLive);
+ids.axisUxN .addEventListener('input', () => { ids.axisUxS.value = ids.axisUxN.value; applyAxisLive(); });
+ids.axisUyS .addEventListener('input', applyAxisLive);
+ids.axisUyN .addEventListener('input', () => { ids.axisUyS.value = ids.axisUyN.value; applyAxisLive(); });
+ids.axisUzS .addEventListener('input', applyAxisLive);
+ids.axisUzN .addEventListener('input', () => { ids.axisUzS.value = ids.axisUzN.value; applyAxisLive(); });
+document.getElementById('apply-axis').addEventListener('click', applyAxis);   // 备用按钮
+
+// ---- 4) 重置
+document.getElementById('btn-reset').addEventListener('click', () => {
+    q = { w: 1, x: 0, y: 0, z: 0 };
+    syncAllFromQ(); draw();
+});
+
+// 启动：Pitch=45° + Roll=30° + Yaw=-20°（非死锁，反解欧拉角与设置完全一致，便于直观理解）
+q = qlib.fromEulerXYZ(30*Math.PI/180, 45*Math.PI/180, -20*Math.PI/180);
+syncAllFromQ(); draw();
+</script>
+</body>
+</html>

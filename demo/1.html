@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>万向节死锁 (Gimbal Lock) 演示</title>
+<style>
+    body { background:#1b1d21; color:#e6e8eb; font-family:"Segoe UI",system-ui,sans-serif;
+           display:flex; flex-direction:column; align-items:center; gap:18px; margin:24px 0; }
+    h2 { margin:0; font-size:18px; font-weight:600; letter-spacing:.5px; }
+    canvas { background:#22262c; border:1px solid #3a4048; border-radius:12px; display:block; }
+    .controls { background:#262a30; border:1px solid #3a4048; border-radius:12px;
+                padding:16px 20px; width:560px; box-sizing:border-box; }
+    .row { display:flex; align-items:center; gap:12px; margin-bottom:12px; }
+    .row:last-of-type { margin-bottom:0; }
+    .name { width:76px; flex:none; font-size:13px; font-weight:600; color:#4ea1ff; }
+    input[type=range] { flex:1; min-width:0; }
+    input[type=number] { width:80px; flex:none; background:#1b1d21; border:1px solid #4a525c;
+                         color:#b5cea8; border-radius:6px; padding:5px 8px; font-size:13px;
+                         font-family:Consolas,monospace; text-align:right; }
+    input[type=number]:focus { outline:none; border-color:#4ea1ff; }
+    .unit { flex:none; font-size:12px; color:#8b939d; }
+    .warning { min-height:18px; margin-top:12px; text-align:center;
+               color:#ff6b6b; font-size:13px; font-weight:600; }
+</style>
+</head>
+<body>
+
+<h2>欧拉角 &amp; 万向节死锁演示</h2>
+<canvas id="canvas" width="560" height="460"></canvas>
+
+<div class="controls">
+    <div class="row">
+        <span class="name">Roll (X)</span>
+        <input type="range" id="roll" min="-180" max="180" step="1" value="0">
+        <input type="number" id="roll-num" value="0" step="1">
+        <span class="unit">°</span>
+    </div>
+    <div class="row">
+        <span class="name">Pitch (Y)</span>
+        <input type="range" id="pitch" min="-90" max="90" step="1" value="0">
+        <input type="number" id="pitch-num" value="0" step="1">
+        <span class="unit">°</span>
+    </div>
+    <div class="row">
+        <span class="name">Yaw (Z)</span>
+        <input type="range" id="yaw" min="-180" max="180" step="1" value="0">
+        <input type="number" id="yaw-num" value="0" step="1">
+        <span class="unit">°</span>
+    </div>
+    <div class="warning" id="warning"></div>
+</div>
+
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+/* ---------------- 3D 模型：一架飞机 ---------------- */
+// 坐标：x 右，y 上，z 机头方向
+const faces = [];
+const addFace = (pts, color) => faces.push({ pts, color });
+
+// 把一个多边形沿某个方向挤出成薄板（用于机翼、尾翼）
+function extrude(poly, off, color, sideColor) {
+    const top = poly.map(p => [p[0] + off[0], p[1] + off[1], p[2] + off[2]]);
+    addFace(top, color);
+    addFace(poly.slice().reverse(), color);
+    for (let i = 0; i < poly.length; i++) {
+        const j = (i + 1) % poly.length;
+        addFace([poly[i], poly[j], top[j], top[i]], sideColor || color);
+    }
+}
+
+// 截锥筒（机身、机头、尾锥）
+function tube(z0, z1, r0, r1, seg, color, capColor) {
+    const ring = (z, r) => Array.from({ length: seg }, (_, i) => {
+        const a = i / seg * Math.PI * 2;
+        return [Math.cos(a) * r, Math.sin(a) * r, z];
+    });
+    const A = ring(z0, r0), B = ring(z1, r1);
+    for (let i = 0; i < seg; i++) {
+        const j = (i + 1) % seg;
+        addFace([A[i], A[j], B[j], B[i]], color);
+    }
+    addFace(A.slice().reverse(), capColor || color);
+    addFace(B, capColor || color);
+}
+
+const BODY = '#c9d3e0', BODY_D = '#9fadc0';
+const WING = '#4ea1ff', WING_D = '#2f6fb5';
+const FIN  = '#ff8f5e';
+const GLASS = '#1d3f66';
+
+tube(-1.25, 0.85, 0.26, 0.26, 8, BODY, BODY_D);   // 机身
+tube(0.85, 1.55, 0.26, 0.03, 8, BODY, BODY_D);    // 机头
+tube(-1.55, -1.25, 0.05, 0.26, 8, BODY, BODY_D);  // 尾锥
+tube(0.28, 0.60, 0.272, 0.262, 8, GLASS, GLASS);  // 座舱环
+
+// 主翼（左右）
+extrude([[-0.10, -0.02, 0.45], [1.55, -0.02, 0.00],
+         [1.55, -0.02, -0.16], [-0.10, -0.02, -0.42]], [0, 0.07, 0], WING, WING_D);
+extrude([[0.10, -0.02, 0.45], [-1.55, -0.02, 0.00],
+         [-1.55, -0.02, -0.16], [0.10, -0.02, -0.42]], [0, 0.07, 0], WING, WING_D);
+
+// 水平尾翼（左右）
+extrude([[-0.06, -0.02, -1.12], [0.62, -0.02, -1.28],
+         [0.62, -0.02, -1.42], [-0.06, -0.02, -1.36]], [0, 0.06, 0], WING, WING_D);
+extrude([[0.06, -0.02, -1.12], [-0.62, -0.02, -1.28],
+         [-0.62, -0.02, -1.42], [0.06, -0.02, -1.36]], [0, 0.06, 0], WING, WING_D);
+
+// 垂直尾翼
+extrude([[-0.03, 0.15, -1.05], [-0.03, 0.78, -1.35],
+         [-0.03, 0.78, -1.50], [-0.03, 0.15, -1.48]], [0.06, 0, 0], FIN, FIN);
+
+/* ---------------- 旋转 / 投影 ---------------- */
+const state = { roll: 0, pitch: 0, yaw: 0 };
+const SCALE = 360, DIST = 4.4, CX = W / 2, CY = H / 2 + 8;
+const CAM = -0.30;                       // 固定相机俯角（弧度）
+const cosC = Math.cos(CAM), sinC = Math.sin(CAM);
+
+// 光照方向（相机空间）
+const LX = 0.35, LY = 0.55, LZ = 0.76;
+
+function shade(hex, k) {
+    const n = parseInt(hex.slice(1), 16);
+    const r = Math.min(255, Math.round(((n >> 16) & 255) * k));
+    const g = Math.min(255, Math.round(((n >> 8) & 255) * k));
+    const b = Math.min(255, Math.round((n & 255) * k));
+    return `rgb(${r},${g},${b})`;
+}
+
+function draw() {
+    ctx.clearRect(0, 0, W, H);
+
+    const r = state.roll  * Math.PI / 180;
+    const p = state.pitch * Math.PI / 180;
+    const y = state.yaw   * Math.PI / 180;
+    const cR = Math.cos(r), sR = Math.sin(r);
+    const cP = Math.cos(p), sP = Math.sin(p);
+    const cY = Math.cos(y), sY = Math.sin(y);
+
+    // 外旋（固定世界轴）：先 Yaw 绕世界 Z，再 Pitch 绕世界 Y，最后 Roll 绕世界 X
+    function toCam(v) {
+        let [x, yy, z] = v;
+        let t = x * cY - yy * sY; yy = x * sY + yy * cY; x = t;   // Yaw (世界 Z)
+        t = x * cP + z * sP; z = -x * sP + z * cP; x = t;          // Pitch (世界 Y)
+        t = yy * cR - z * sR; z = yy * sR + z * cR; yy = t;        // Roll (世界 X)
+        t = yy * cosC - z * sinC; z = yy * sinC + z * cosC; yy = t;
+        return [x, yy, z];
+    }
+    function project(v) {
+        const f = SCALE / Math.max(v[2] + DIST, 0.2);
+        return [CX + v[0] * f, CY - v[1] * f];
+    }
+
+    const list = faces.map(f => {
+        const rp = f.pts.map(toCam);
+        const sp = rp.map(project);
+        let zsum = 0;
+        for (const v of rp) zsum += v[2];
+
+        const a = rp[0], b = rp[1], c = rp[2];
+        const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        const w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let nx = u[1] * w[2] - u[2] * w[1];
+        let ny = u[2] * w[0] - u[0] * w[2];
+        let nz = u[0] * w[1] - u[1] * w[0];
+        const nl = Math.hypot(nx, ny, nz) || 1;
+        const d = Math.abs((nx * LX + ny * LY + nz * LZ) / nl);
+
+        return { sp, z: zsum / rp.length, fill: shade(f.color, 0.42 + 0.58 * d) };
+    });
+
+    // 画家算法：远的先画
+    list.sort((A, B) => B.z - A.z);
+
+    for (const f of list) {
+        ctx.beginPath();
+        ctx.moveTo(f.sp[0][0], f.sp[0][1]);
+        for (let i = 1; i < f.sp.length; i++) ctx.lineTo(f.sp[i][0], f.sp[i][1]);
+        ctx.closePath();
+        ctx.fillStyle = f.fill;
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(10,12,16,0.35)';
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
+    }
+
+    // 死锁提示
+    const warn = document.getElementById('warning');
+    if (Math.abs(Math.abs(state.pitch) - 90) < 1e-6) {
+        warn.textContent = '⚠️ 触发万向节死锁：Roll 与 Yaw 绕同一根轴转动，失去一个自由度！';
+    } else if (Math.abs(Math.abs(state.pitch) - 90) < 1) {
+        warn.textContent = '接近死锁（Pitch ≈ ±90°）';
+    } else {
+        warn.textContent = '';
+    }
+}
+
+/* ---------------- 控件绑定 ---------------- */
+['roll', 'pitch', 'yaw'].forEach(key => {
+    const slider = document.getElementById(key);
+    const num = document.getElementById(key + '-num');
+
+    slider.addEventListener('input', () => {
+        state[key] = parseFloat(slider.value);
+        num.value = slider.value;
+        draw();
+    });
+
+    // 数字框可直接输入任意角度，超出刻度范围时自动扩展滑块
+    num.addEventListener('input', () => {
+        const v = parseFloat(num.value);
+        if (Number.isNaN(v)) return;
+        state[key] = v;
+        if (v > parseFloat(slider.max)) slider.max = Math.ceil(v / 30) * 30;
+        if (v < parseFloat(slider.min)) slider.min = Math.floor(v / 30) * 30;
+        slider.value = v;
+        draw();
+    });
+});
+
+draw();
+</script>
+</body>
+</html>

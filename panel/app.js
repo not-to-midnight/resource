@@ -1765,16 +1765,33 @@
 
   function addText(x, y) {
     pushHistory();
+    /* 新文字框按当前缩放反向换算，保证屏幕上看起来大小一致 */
+    var scale = (currentBoard().view && currentBoard().view.scale) || 1;
     var el = {
       id: uid(), type: 'text',
       x: Math.round(x), y: Math.round(y),
-      w: 320, h: 86, text: '', fontSize: 20, color: '#1c2130'
+      w: Math.max(80, Math.round(320 / scale)),
+      h: Math.max(24, Math.round(86 / scale)),
+      text: '', fontSize: Math.max(6, Math.round(20 / scale)), color: '#1c2130'
     };
     currentBoard().elements.push(el);
     renderCanvas();
     select(el.id);
     focusEl(el.id, false);
     markDirty();
+  }
+
+  /* 图片插入尺寸：按当前缩放反向换算，保证屏幕上看起来大小一致 */
+  function imageDisplaySize(nativeW, nativeH) {
+    var scale = (currentBoard().view && currentBoard().view.scale) || 1;
+    var maxW = 460 / scale, maxH = 620 / scale;
+    var w = Math.min(maxW, nativeW / scale);
+    var h = w * (nativeH / nativeW);
+    if (h > maxH) {
+      h = maxH;
+      w = h * (nativeW / nativeH);
+    }
+    return { w: Math.round(w), h: Math.round(h) };
   }
 
   function addSticky() {
@@ -1847,7 +1864,7 @@
     Promise.all(list.map(function (f) { var a = { id: uid(), name: f.name || ('截图-' + dateStr()), type: f.type, folderId: folderId || null, createdAt: now(), blob: f }; return assetTx('assets', 'readwrite', function (s) { return s.put(a); }); })).then(function () { renderAssets(); toast('已保存到截图库'); });
   }
   function insertAsset(id, point) {
-    assetTx('assets', 'readonly', function (s) { return s.get(id); }).then(function (a) { if (!a) return; return loadImage(URL.createObjectURL(a.blob)).then(function (img) { var p = point || centerOfViewport(), w = Math.min(460, img.width), h = Math.round(w * img.height / img.width); pushHistory(); currentBoard().elements.push({ id: uid(), type: 'image', assetId: id, src: '', x: p.x - w / 2, y: p.y - h / 2, w: w, h: h, text: '', fontSize: 16, color: '#1c2130' }); renderCanvas(); markDirty(); }); });
+    assetTx('assets', 'readonly', function (s) { return s.get(id); }).then(function (a) { if (!a) return; return loadImage(URL.createObjectURL(a.blob)).then(function (img) { var p = point || centerOfViewport(), s = imageDisplaySize(img.width, img.height), w = s.w, h = s.h; pushHistory(); currentBoard().elements.push({ id: uid(), type: 'image', assetId: id, src: '', x: p.x - w / 2, y: p.y - h / 2, w: w, h: h, text: '', fontSize: 16, color: '#1c2130' }); renderCanvas(); markDirty(); }); });
   }
   function readFile(file) {
     return new Promise(function (resolve, reject) {
@@ -1906,23 +1923,14 @@
       if (!ok.length) { toast('图片读取失败，请换一张试试'); return; }
       pushHistory();
       ok.forEach(function (r) {
-        var w = Math.min(460, r.w);
-        var h = Math.round(w * (r.h / r.w));
+        var s = imageDisplaySize(r.w, r.h);
         var el = {
           id: uid(), type: 'image',
-          x: Math.round(c.x - w / 2 + offset),
-          y: Math.round(c.y - h / 2 + offset),
-          w: Math.round(w), h: Math.round(h),
+          x: Math.round(c.x - s.w / 2 + offset),
+          y: Math.round(c.y - s.h / 2 + offset),
+          w: s.w, h: s.h,
           text: '', fontSize: 16, color: '#1c2130', src: r.src
         };
-        if (h > 620) {
-          h = 620;
-          w = Math.round(h * (r.w / r.h));
-          el.w = w;
-          el.h = h;
-          el.x = Math.round(c.x - w / 2 + offset);
-          el.y = Math.round(c.y - h / 2 + offset);
-        }
         currentBoard().elements.push(el);
         offset += 28;
       });
@@ -2999,7 +3007,8 @@
   });
 
   stage.addEventListener('dblclick', function (e) {
-    if (e.target !== stage) return;
+    var blank = e.target === stage || e.target === canvas || e.target === paintCanvas || (e.target.classList && e.target.classList.contains('page-sheet'));
+    if (!blank) return;
     var p = screenToWorld(e.clientX, e.clientY);
     addText(p.x - 20, p.y - 18);
   });
@@ -3057,8 +3066,17 @@
     else if (tool === 'bg') $('#bgBtn').click();
     else if (tool === 'assets') $('#assetsOpen').click();
   });
-  document.addEventListener('contextmenu', function (e) { if (e.target.closest('#stage, #canvas, #paintCanvas')) e.preventDefault(); });
+  /* 画布区域一律屏蔽浏览器原生右键菜单；capture 阶段执行，避免被其他处理器中断 */
+  function blockNativeContextMenu(e) {
+    if (e.target && e.target.closest && e.target.closest('#stage')) e.preventDefault();
+  }
+  document.addEventListener('contextmenu', blockNativeContextMenu, true);
   document.addEventListener('pointerdown', function (e) { var m = $('#contextPalette'); if (!m.hidden && !m.contains(e.target)) m.hidden = true; }, true);
+
+  /* 拖动画布时禁止浏览器原生拖拽/文本选择：
+     否则会把图片或选中文字拖到标签栏，触发浏览器新开页面 */
+  stage.addEventListener('dragstart', function (e) { e.preventDefault(); });
+  stage.addEventListener('selectstart', function (e) { if (!editingId) e.preventDefault(); });
 
   /* drag & drop images */
   ['dragenter', 'dragover'].forEach(function (t) {
@@ -3097,17 +3115,12 @@
       if (!ok.length) return;
       pushHistory();
       ok.forEach(function (r) {
-        var w = Math.min(460, r.w);
-        var h = Math.round(w * (r.h / r.w));
-        if (h > 620) {
-          h = 620;
-          w = Math.round(h * (r.w / r.h));
-        }
+        var s = imageDisplaySize(r.w, r.h);
         currentBoard().elements.push({
           id: uid(), type: 'image',
-          x: Math.round(c.x - w / 2 + offset),
-          y: Math.round(c.y - h / 2 + offset),
-          w: w, h: h, text: '', fontSize: 16, color: '#1c2130', src: r.src
+          x: Math.round(c.x - s.w / 2 + offset),
+          y: Math.round(c.y - s.h / 2 + offset),
+          w: s.w, h: s.h, text: '', fontSize: 16, color: '#1c2130', src: r.src
         });
         offset += 28;
       });
