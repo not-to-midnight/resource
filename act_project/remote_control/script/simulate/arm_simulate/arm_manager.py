@@ -25,6 +25,7 @@ from function.LogicSystem import BaseService, LogicSystem
 from function.LogicSystem import LogicSys
 from simulate.cube_simulate.cube_simulate_manager import CubeSimulateManager
 from simulate.env_simulate.env_simulate_manager import EnvSimulateManager
+from simulate.monitor_simulate.monitor_simulate_manager import MonitorSimulateManager
 
 if TYPE_CHECKING:
     from simulate.arm_simulate.arm_actor import ArmActor
@@ -453,12 +454,16 @@ class ArmSimulateManager(BaseService):
             result.update(ok=False, reason="已有运动在执行")
             return
 
-        RECORD_ID = self._record_begin({"kind": "grasp", "stages": list(result.get("stages", []))}) if record else None
-        RECORD_STOP = threading.Event()
-        if RECORD_ID is not None:
-            threading.Thread(
-                target=self._record_loop, args=(RECORD_ID, RECORD_STOP), name="arm-record", daemon=True
-            ).start()
+        MONITOR: Optional[MonitorSimulateManager] = None
+        RECORD_ID: Optional[str] = None
+        if record:
+            MONITOR = LogicSystem.getInstance().get(MonitorSimulateManager)
+            CUBE = LogicSystem.getInstance().get(CubeSimulateManager).get_cube_by_id(0)
+            RECORD_ID = MONITOR.start_recording(
+                {"kind": "grasp", "stages": list(result.get("stages", []))},
+                ACTOR,
+                CUBE,
+            )
 
         try:
             GRASP_POS = list(pos)
@@ -509,50 +514,13 @@ class ArmSimulateManager(BaseService):
         except Exception as e:
             result.update(ok=False, reason=str(e))
         finally:
-            RECORD_STOP.set()
-            self._record_finish(
-                RECORD_ID, "completed" if result.get("ok") else "failed", result
-            )
+            if MONITOR is not None:
+                MONITOR.stop_recording(
+                    RECORD_ID,
+                    "completed" if result.get("ok") else "failed",
+                    {"ok": result.get("ok"), "reason": result.get("reason", "")},
+                )
             ACTOR.end_motion()
-
-    def _record_begin(self, metadata: dict[str, Any]) -> Optional[str]:
-        """初始化 monitor 记录。"""
-        from simulate.monitor_simulate.monitor_simulate_manager import MonitorSimulateManager
-        return LogicSystem.getInstance().get(MonitorSimulateManager).start_record(metadata)
-
-    def _record_frame(self, record_id: str) -> None:
-        """采一帧：关节目标角 + 夹爪开度 + cube 位姿 + 腕部相机画面。"""
-        from simulate.monitor_simulate.monitor_simulate_manager import MonitorSimulateManager
-
-        STATE = self.actor.get_state()
-        CUBE_STATE = self.get_cube_state()
-        FRAME = {
-            "t": round(time.time(), 4),
-            "angles_deg": STATE["angles_deg"],
-            "gripper_mm": STATE["gripper_mm"],
-            "cube_pos": CUBE_STATE["pos"],
-            "cube_rot": CUBE_STATE["rot"],
-        }
-        LogicSystem.getInstance().get(MonitorSimulateManager).record_frame(
-            record_id, FRAME, self.actor.get_frame("wrist")
-        )
-
-    def _record_loop(self, record_id: str, stop: threading.Event) -> None:
-        """与渲染帧率同步采样，直到 stop 置位。"""
-        while not stop.is_set():
-            self._record_frame(record_id)
-            time.sleep(1.0 / 30.0)
-
-    def _record_finish(self, record_id: Optional[str], status: str, result: dict[str, Any]) -> None:
-        if record_id is None:
-            return
-        from simulate.monitor_simulate.monitor_simulate_manager import MonitorSimulateManager
-
-        LogicSystem.getInstance().get(MonitorSimulateManager).finish_record(
-            record_id,
-            status=status,
-            result={"ok": result.get("ok"), "reason": result.get("reason", "")},
-        )
 
     def start_loop(self, count: int = 10, record: bool = False) -> dict[str, Any]:
         """循环 N 次：随机 cube → 抓取；record=True 时每轮都落一条 monitor 记录。"""

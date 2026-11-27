@@ -7,9 +7,13 @@ from pathlib import Path
 import re
 import threading
 import time
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from function.LogicSystem import BaseService
+
+if TYPE_CHECKING:
+    from simulate.arm_simulate.arm_actor import ArmActor
+    from simulate.cube_simulate.cube_actor import CubeActor
 
 RECORD_PREFIX = "_IK_motion_"
 _RECORD_NAME = re.compile(rf"^{RECORD_PREFIX}(\d+)$")
@@ -24,6 +28,8 @@ class MonitorSimulateManager(BaseService):
         self._lock: threading.Lock = threading.Lock()
         self._storage_dir: Path = Path(__file__).resolve().parent / "records"
         self._next_index: int = 1
+        self._record_threads: dict[str, threading.Thread] = {}
+        self._record_stops: dict[str, threading.Event] = {}
 
     def init(self, *args: Any, **kwargs: Any) -> None:
         """创建存储目录，并把上次运行保存的记录重新加载到内存。"""
@@ -52,7 +58,9 @@ class MonitorSimulateManager(BaseService):
                 self._records[record["id"]] = record
 
     def unload(self) -> None:
-        # 只清空内存索引，磁盘记录保留，下次 init 自动恢复。
+        # 先停止采样线程，再清空内存索引；磁盘记录保留，下次 init 自动恢复。
+        for RECORD_ID in list(self._record_stops):
+            self.stop_recording(RECORD_ID, "stopped", {"reason": "monitor unload"})
         with self._lock:
             self._records.clear()
 
@@ -117,7 +125,65 @@ class MonitorSimulateManager(BaseService):
         )
         temp_path.replace(record_path)
 
-    def start_record(self, metadata: dict) -> str:
+    def start_recording(
+        self,
+        metadata: dict[str, Any],
+        arm_actor: "ArmActor",
+        cube_actor: "CubeActor",
+    ) -> str:
+        """启动记录会话，并由 Monitor 独立采集机械臂、方块和腕部画面。"""
+        RECORD_ID = self.start_record(metadata)
+        RECORD_STOP = threading.Event()
+        RECORD_THREAD = threading.Thread(
+            target=self._record_loop,
+            args=(RECORD_ID, RECORD_STOP, arm_actor, cube_actor),
+            name=f"monitor-record-{RECORD_ID}",
+            daemon=True,
+        )
+        self._record_stops[RECORD_ID] = RECORD_STOP
+        self._record_threads[RECORD_ID] = RECORD_THREAD
+        RECORD_THREAD.start()
+        return RECORD_ID
+
+    def stop_recording(
+        self,
+        record_id: Optional[str],
+        status: str,
+        result: Optional[dict[str, Any]] = None,
+    ) -> None:
+        """停止指定采样线程，等待最后一帧完成后写入记录结果。"""
+        if record_id is None:
+            return
+        RECORD_STOP = self._record_stops.pop(record_id, None)
+        RECORD_THREAD = self._record_threads.pop(record_id, None)
+        if RECORD_STOP is not None:
+            RECORD_STOP.set()
+        if RECORD_THREAD is not None and RECORD_THREAD is not threading.current_thread():
+            RECORD_THREAD.join(timeout=1.0)
+        self.finish_record(record_id, status, result)
+
+    def _record_loop(
+        self,
+        record_id: str,
+        stop: threading.Event,
+        arm_actor: "ArmActor",
+        cube_actor: "CubeActor",
+    ) -> None:
+        """以 30 Hz 采集 Actor 基础状态，直到对应记录会话停止。"""
+        while not stop.is_set():
+            ARM_STATE = arm_actor.get_state()
+            CUBE_POS, CUBE_ROT = cube_actor.get_cube_pose()
+            FRAME = {
+                "t": round(time.time(), 4),
+                "angles_deg": ARM_STATE["angles_deg"],
+                "gripper_mm": ARM_STATE["gripper_mm"],
+                "cube_pos": CUBE_POS,
+                "cube_rot": CUBE_ROT,
+            }
+            self.record_frame(record_id, FRAME, arm_actor.get_frame("wrist"))
+            stop.wait(1.0 / 30.0)
+
+    def start_record(self, metadata: dict[str, Any]) -> str:
         with self._lock:
             record_id = f"{RECORD_PREFIX}{self._next_index:02d}"
             self._next_index += 1
