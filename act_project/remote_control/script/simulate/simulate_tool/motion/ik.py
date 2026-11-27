@@ -1,8 +1,9 @@
 """6D DLS 逆运动学（阻尼最小二乘法）。
 
-纯算法，输入：
-    forward   —— callable() -> (pos[3], rot[3,3])
-    jacobian  —— callable(q) -> (6, nq)  其中前 3 行是位置 J，后 3 行是旋转 J
+MuJoCo DLS 逆运动学，输入：
+    model / ik_data —— MuJoCo 模型与本次 IK 的独立数据
+    qpos_adr / dof_adr —— 机械臂的位置、速度自由度索引
+    site_id   —— 末端执行器 site ID
     q0        —— 初始猜测 [nq]
     target_pos [3]
     target_rot [3,3]
@@ -16,7 +17,68 @@
 """
 
 import numpy as np
-from typing import Any, Callable, Optional
+from typing import Any, Optional
+
+
+def mujoco_forward(
+    q: np.ndarray,
+    model: Any,
+    ik_data: Any,
+    qpos_adr: Any,
+    site_id: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """通过 MuJoCo 正运动学将关节角转换为末端位姿。
+
+    参数：
+        q: 机械臂各关节角，单位为弧度，长度应与 qpos_adr 一致。
+        model: MuJoCo 模型对象 MjModel，保存关节、刚体和 site 等模型结构。
+        ik_data: 本次 IK 使用的 MuJoCo MjData，用于写入关节角并计算状态。
+        qpos_adr: 机械臂各关节在 ik_data.qpos 中的位置索引。
+        site_id: 末端执行器 site（当前为 tcp）在模型中的 ID。
+
+    返回：
+        (position, rotation)：末端三维坐标和 3×3 旋转矩阵。
+    """
+    import mujoco
+
+    ik_data.qpos[qpos_adr] = q
+    mujoco.mj_forward(model, ik_data)
+    return (
+        ik_data.site_xpos[site_id].copy(),
+        ik_data.site_xmat[site_id].reshape(3, 3).copy(),
+    )
+
+
+def mujoco_jacobian(
+    q: np.ndarray,
+    model: Any,
+    ik_data: Any,
+    qpos_adr: Any,
+    dof_adr: Any,
+    site_id: int,
+) -> np.ndarray:
+    """计算机械臂末端的 6×n 雅可比矩阵。
+
+    参数：
+        q: 计算雅可比时采用的机械臂关节角，单位为弧度。
+        model: MuJoCo 模型对象 MjModel；model.nv 是模型的速度自由度总数。
+        ik_data: 本次 IK 使用的 MuJoCo MjData，用于保存 q 对应的模型状态。
+        qpos_adr: 机械臂各关节在 ik_data.qpos 中的位置索引，用于写入 q。
+        dof_adr: 机械臂关节对应的速度自由度索引，用于从整个模型的雅可比中选列。
+        site_id: 要计算雅可比的末端执行器 site ID。
+
+    返回：
+        6×n 雅可比矩阵；前三行描述末端 XYZ 位置变化，后三行描述旋转变化，
+        n 是机械臂参与 IK 的关节自由度数。
+    """
+    import mujoco
+
+    ik_data.qpos[qpos_adr] = q
+    mujoco.mj_forward(model, ik_data)
+    jacp = np.zeros((3, model.nv))
+    jacr = np.zeros((3, model.nv))
+    mujoco.mj_jacSite(model, ik_data, jacp, jacr, site_id)
+    return np.vstack([jacp, jacr])[:, dof_adr]
 
 
 def rpy_to_matrix(rpy_rad: Any) -> np.ndarray:
@@ -42,8 +104,11 @@ def matrix_to_rpy(rot: Any) -> np.ndarray:
 
 
 def dls_ik(
-    forward: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]],
-    jacobian: Callable[[np.ndarray], np.ndarray],
+    model: Any,
+    ik_data: Any,
+    qpos_adr: Any,
+    dof_adr: Any,
+    site_id: int,
     q0: Any,
     target_pos: Any,
     target_rot: Any,
@@ -54,16 +119,32 @@ def dls_ik(
     q_min: Optional[Any] = None,
     q_max: Optional[Any] = None,
 ) -> tuple[np.ndarray, bool, int]:
-    """通用 6D DLS IK。
+    """使用 MuJoCo 正运动学和雅可比求解 6D 阻尼最小二乘 IK。
 
-    forward() / jacobian() 由调用方提供——仿真里是 mujoco.mj_forward + mj_jac，
-    真机里是机械臂自带的正解/雅可比 API。算法本身不关心底层。
+    参数：
+        model: MuJoCo 模型对象 MjModel。
+        ik_data: 本次求解专用的 MuJoCo MjData，不应与渲染线程共用。
+        qpos_adr: 机械臂关节在 ik_data.qpos 中的位置索引。
+        dof_adr: 机械臂关节在模型速度自由度中的索引，用于截取雅可比列。
+        site_id: 作为 IK 末端执行器的 site ID。
+        q0: IK 的初始关节角猜测，单位为弧度。
+        target_pos: 目标末端 XYZ 坐标，单位为米，形状为 (3,)。
+        target_rot: 目标末端姿态，形状为 3×3 的旋转矩阵。
+        lam: DLS 阻尼系数；越大越稳定，但收敛通常越慢。
+        max_iter: 最大迭代次数。
+        pos_tol: 位置收敛阈值，单位为米。
+        rot_tol: 姿态收敛阈值，单位为弧度。
+        q_min: 每个关节允许的最小角度，单位为弧度；None 表示不限制。
+        q_max: 每个关节允许的最大角度，单位为弧度；None 表示不限制。
+
+    返回：
+        (q, success, iterations)：最终关节角（弧度）、是否收敛、实际迭代次数。
     """
     q = np.array(q0, dtype=float)
     ep = np.asarray(target_pos, dtype=float)
 
     for it in range(max_iter):
-        pos, rot = forward(q)
+        pos, rot = mujoco_forward(q, model, ik_data, qpos_adr, site_id)
         err_p = ep - pos
         err_r = 0.5 * (
             np.cross(rot[:, 0], target_rot[:, 0])
@@ -73,7 +154,14 @@ def dls_ik(
         if np.linalg.norm(err_p) < pos_tol and np.linalg.norm(err_r) < rot_tol:
             return q, True, it
 
-        J = jacobian(q)  # (6, nq)
+        J = mujoco_jacobian(
+            q,
+            model,
+            ik_data,
+            qpos_adr,
+            dof_adr,
+            site_id,
+        )  # (6, nq)
         e = np.concatenate([err_p, err_r])  # (6,)
         dq = J.T @ np.linalg.solve(J @ J.T + lam**2 * np.eye(6), e)#即雅可比矩阵的伪逆
         q = q + dq

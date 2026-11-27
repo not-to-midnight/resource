@@ -35,6 +35,7 @@ _render_module: Optional[Any] = None
 _server_module: Optional[Any] = None
 _actor_module: Optional[Any] = None
 _motion_ik: Optional[Any] = None
+_motion_forward: Optional[Any] = None
 
 
 def _lazy_modules() -> tuple[
@@ -42,14 +43,23 @@ def _lazy_modules() -> tuple[
     ModuleType,                                   # server 模块
     ModuleType,                                   # arm_actor 模块
     Callable[..., tuple[np.ndarray, bool, int]],  # dls_ik 函数：返回 (关节角, 是否收敛, 迭代次数)
+    Callable[..., tuple[np.ndarray, np.ndarray]],
 ]:
-    global _render_module, _server_module, _actor_module, _motion_ik
+    global _render_module, _server_module, _actor_module
+    global _motion_ik, _motion_forward
     if _render_module is None:
         from simulate.arm_simulate import arm_actor as _actor_module
         from simulate.simulate_tool.render import render as _render_module
         from simulate.simulate_tool.server import server as _server_module
         from simulate.simulate_tool.motion.ik import dls_ik as _motion_ik
-    return _render_module, _server_module, _actor_module, _motion_ik
+        from simulate.simulate_tool.motion.ik import mujoco_forward as _motion_forward
+    return (
+        _render_module,
+        _server_module,
+        _actor_module,
+        _motion_ik,
+        _motion_forward,
+    )
 
 
 class ArmSimulateManager(BaseService):
@@ -78,7 +88,7 @@ class ArmSimulateManager(BaseService):
     def start(self) -> None:
         if self._running:
             return
-        RENDER, SERVER, _, _ = _lazy_modules()
+        RENDER, SERVER, _, _, _ = _lazy_modules()
         ACTOR = self.actor
 
         ENV=LogicSystem.getInstance().get(EnvSimulateManager).actor
@@ -150,7 +160,7 @@ class ArmSimulateManager(BaseService):
     def actor(self) -> "ArmActor":
         """机械臂实体；未启动时按需创建，便于提前下发指令。"""
         if self._actor is None:
-            _, _, actor_module, _ = _lazy_modules()
+            _, _, actor_module, _, _ = _lazy_modules()
             self._actor = actor_module.ArmActor()
         return self._actor
 
@@ -258,7 +268,7 @@ class ArmSimulateManager(BaseService):
         max_iter: int = 200,#最大步数
         q_seed: Optional[np.ndarray] = None,#自定义起点
     ) -> dict[str, Any]:
-        _, _, actor_module, dls_ik = _lazy_modules()
+        _, _, actor_module, dls_ik, mujoco_forward = _lazy_modules()
         import mujoco  # MUJOCO_GL 已在包初始化时设好，这里再导入才安全
 
         MODEL=LogicSystem.getInstance().get(EnvSimulateManager).actor.model
@@ -269,30 +279,16 @@ class ArmSimulateManager(BaseService):
         if SITE_ID < 0:
             raise RuntimeError("模型里找不到 tcp site")
 
-        def fk(q):
-            """目的栓角度正解：关节角(弧度) → 末端位置[3] 与姿态[3,3]。"""
-            IK_DATA.qpos[QPOS_ADR] = q#np特有语法糖...
-            mujoco.mj_forward(MODEL, IK_DATA)
-            return (
-                IK_DATA.site_xpos[SITE_ID].copy(),  #坐标
-                IK_DATA.site_xmat[SITE_ID].reshape(3, 3).copy(),#旋转矩阵
-            )
-
-        def jac(q):
-            """雅可比：(6, 6)，前 3 行位置、后 3 行姿态。"""
-            IK_DATA.qpos[QPOS_ADR] = q
-            mujoco.mj_forward(MODEL, IK_DATA)
-            JACP = np.zeros((3, MODEL.nv))
-            JACR = np.zeros((3, MODEL.nv))
-            mujoco.mj_jacSite(MODEL, IK_DATA, JACP, JACR, SITE_ID)
-            return np.vstack([JACP, JACR])[:, DOF_ADR]#从nv参数中找到控制运动的参数
-
         TARGET_POS = np.asarray(pos, dtype=float).reshape(-1)#强行拉伸成一维，reshape-1；
         if TARGET_POS.shape != (3,):
             raise ValueError(f"pos 需要 3 个分量，收到 {TARGET_POS.size} 个")
 
         Q0 = np.array(actor.get_arm_qpos(), dtype=float)
-        TARGET_ROT = fk(Q0)[1] if rot is None else np.asarray(rot, dtype=float).reshape(3, 3)
+        TARGET_ROT = (
+            mujoco_forward(Q0, MODEL, IK_DATA, QPOS_ADR, SITE_ID)[1]
+            if rot is None
+            else np.asarray(rot, dtype=float).reshape(3, 3)
+        )
 
         # 多起点求解：从零位出发时机械臂完全伸直（奇异位形），单一起点容易解到
         # 肘部翻转 180° 的反向姿态，所以额外试几个初值，取最优解。
@@ -307,8 +303,11 @@ class ArmSimulateManager(BaseService):
 
         def solve_from(seed):
             return dls_ik(
-                fk,
-                jac,
+                MODEL,
+                IK_DATA,
+                QPOS_ADR,
+                DOF_ADR,
+                SITE_ID,
                 np.asarray(seed, dtype=float),
                 TARGET_POS,
                 TARGET_ROT,
@@ -322,12 +321,12 @@ class ArmSimulateManager(BaseService):
         if q_seed is not None:
             q_try, ok_try, it_try = solve_from(q_seed)
             if ok_try:
-                err = float(np.linalg.norm(TARGET_POS - fk(q_try)[0]))
+                err = float(np.linalg.norm(TARGET_POS - mujoco_forward(q_try, MODEL, IK_DATA, QPOS_ADR, SITE_ID)[0]))
                 best = ((0, round(err, 6), float(np.linalg.norm(q_try))), q_try, ok_try, it_try)
         if best is None:
             for seed in SEEDS:
                 q_try, ok_try, it_try = solve_from(seed)
-                err = float(np.linalg.norm(TARGET_POS - fk(q_try)[0]))
+                err = float(np.linalg.norm(TARGET_POS - mujoco_forward(q_try, MODEL, IK_DATA, QPOS_ADR, SITE_ID)[0]))
                 # 先比是否收敛，再比位置误差，最后偏好关节角小的自然姿态
                 score = (0 if ok_try else 1, round(err, 6), float(np.linalg.norm(q_try)))
                 if best is None or score < best[0]:
@@ -341,7 +340,7 @@ class ArmSimulateManager(BaseService):
             "ok": ok,
             "iters": iters,
             "q_deg": [round(math.degrees(v), 1) for v in q[:6]],#返回关节角度的度数
-            "pos_err_m": float(np.linalg.norm(TARGET_POS - fk(q)[0])),#返回位置误差
+            "pos_err_m": float(np.linalg.norm(TARGET_POS - mujoco_forward(q, MODEL, IK_DATA, QPOS_ADR, SITE_ID)[0])),#返回位置误差
         }
         if ok:
             # 轨迹端点（内部键，move_to_pose 里弹出，不进 HTTP 响应）
