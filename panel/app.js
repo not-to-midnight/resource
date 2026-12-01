@@ -3435,7 +3435,7 @@
   stage.addEventListener('pointerdown', function (e) {
     var blankTarget = e.target === stage || e.target === canvas || e.target === paintCanvas || e.target.classList.contains('page-sheet');
     if (e.button === 0 && pendingShape && blankTarget) { e.preventDefault(); e.stopPropagation(); startShapeDraw(e); return; }
-    if (!blankTarget) return;
+    /* 右键拖动画布在图形/图片上也生效：右键按住拖动 = 平移 */
     if (e.button === 2 && !spaceHeld) {
       e.preventDefault();
       var sx = e.clientX, sy = e.clientY, point = screenToWorld(sx, sy), moved = false;
@@ -3444,6 +3444,7 @@
       function ru() { window.removeEventListener('pointermove', rm); window.removeEventListener('pointerup', ru); if (moved) persist(); else showContextPalette(sx, sy, point); }
       window.addEventListener('pointermove', rm); window.addEventListener('pointerup', ru); return;
     }
+    if (!blankTarget) return;
     if (e.button === 1 || spaceHeld) {
       e.preventDefault();
       startPan(e);

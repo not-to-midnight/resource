@@ -20,3 +20,6 @@ __pycache__/
 
 ### Fine-tune 产物（权重文件很大，不入库）
 finetune_demo/outputs/
+
+### Trae HTML 分享包缓存（预览时自动生成，不进仓库）
+.trae-html-share-packages/
