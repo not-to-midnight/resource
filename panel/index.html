@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#161a24" />
 <title>私人工作台 · 无限画板</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23161a24'/%3E%3Cpath d='M14 22h36M32 22v24M22 46h20' stroke='%238ea5ff' stroke-width='5' stroke-linecap='round'/%3E%3C/svg%3E" />
-<link rel="stylesheet" href="styles.css?v=20261127e" />
+<link rel="stylesheet" href="styles.css?v=20261127g" />
 </head>
 <body>
   <div class="app">
@@ -54,6 +54,12 @@
           </div>
         </div>
       </div>
+
+      <button class="trash-entry" id="trashBtn" title="打开回收站">
+        <svg viewBox="0 0 24 24" width="15" height="15"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>回收站</span>
+        <em id="trashCount" hidden>0</em>
+      </button>
 
       <div class="side-foot">
         <button class="side-memo" id="memoOpen" title="打开备忘录">
@@ -181,8 +187,6 @@
             <input type="range" id="eraserW" min="4" max="80" step="1" value="16" title="橡皮大小">
           </div>
           <span class="bs-sep"></span>
-          <button class="bt" id="brushUndo" title="撤销 (Ctrl+Z)">↶</button>
-          <button class="bt" id="brushRedo" title="重做 (Ctrl+Shift+Z)">↷</button>
           <button class="bt" id="brushClear" title="清空所有笔触">🗑️</button>
           <button class="bt danger" id="brushExit" title="退出画笔模式 (Esc)">✕</button>
         </div>
@@ -212,6 +216,7 @@
   <div class="selbar" id="selbar"></div>
   <div class="floating-textbar" id="floatingTextBar" hidden></div>
   <div class="tool-menu" id="contextPalette" hidden></div>
+  <div class="tool-menu" id="contextSub" hidden></div>
   <aside class="asset-drawer" id="assetDrawer" aria-label="截图库">
     <div class="memo-head"><div><h2>截图库</h2><p>截图与图片素材</p></div><button id="assetClose" class="memo-close" aria-label="关闭">×</button></div>
     <div class="asset-actions"><select id="assetFolder"></select><button id="assetFolderAdd">新建文件夹</button><button id="assetFolderRename">重命名</button><button id="assetFolderDelete">删除</button><button id="captureScreen">截取屏幕</button><button id="assetUpload">导入图片</button></div>
@@ -259,6 +264,18 @@
     </div>
   </div>
 
+  <div class="modal" id="trashModal" hidden>
+    <div class="modal-card trash-card">
+      <h3>回收站</h3>
+      <p class="trash-tip">删除的画板会先放在这里，彻底删除或清空后无法恢复。</p>
+      <div class="trash-list" id="trashList"></div>
+      <div class="modal-foot">
+        <button class="btn-ghost" id="trashClear">清空回收站</button>
+        <button class="btn-ghost" id="trashClose">关闭</button>
+      </div>
+    </div>
+  </div>
+
   <div class="print-root" id="printRoot"></div>
   <div class="toast" id="toast" hidden></div>
 
@@ -266,6 +283,6 @@
   <input type="file" id="assetInput" accept="image/*" multiple hidden />
   <input type="file" id="restoreInput" accept="application/json,.json" hidden />
 
-  <script src="app.js?v=20261127e"></script>
+  <script src="app.js?v=20261201f"></script>
 </body>
 </html>

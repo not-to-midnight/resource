@@ -276,6 +276,22 @@ input { font: inherit; }
 .folder-head .board-del { opacity: 0; }
 .folder-head:hover .board-del { opacity: 1; }
 
+.folder-rename {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  font-size: 11px;
+  line-height: 1;
+  color: #8a92a6;
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  flex: 0 0 auto;
+  transition: opacity .15s ease, background .15s ease;
+}
+.folder-head:hover .folder-rename { opacity: .7; }
+.folder-rename:hover { opacity: 1; background: rgba(255, 255, 255, .12); }
+
 .folder-empty {
   font-size: 11px;
   color: #6f778b;
@@ -310,6 +326,70 @@ input { font: inherit; }
   color: #dfe5ff;
   background: rgba(109, 139, 255, .1);
 }
+
+.trash-entry {
+  margin-top: 7px;
+  height: 32px;
+  border-radius: 9px;
+  color: #8f98ad;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: all .15s ease;
+}
+
+.trash-entry:hover { background: rgba(255, 255, 255, .08); color: #e2e7f1; }
+
+.trash-entry em {
+  font-style: normal;
+  font-size: 10.5px;
+  line-height: 1;
+  background: rgba(255, 255, 255, .14);
+  border-radius: 999px;
+  padding: 3px 6px;
+}
+
+.trash-card { max-width: 520px; }
+.trash-tip { margin: -6px 0 14px; font-size: 12px; color: #6b7280; }
+.trash-list { display: grid; gap: 8px; max-height: 46vh; overflow: auto; }
+
+.trash-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  background: #f6f5f1;
+  border-radius: 10px;
+}
+
+.trash-info { flex: 1; min-width: 0; }
+
+.trash-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: #1c2130;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trash-meta { margin-top: 2px; font-size: 11px; color: #7b8496; }
+.trash-actions { display: flex; flex: 0 0 auto; gap: 6px; }
+
+.trash-actions button {
+  padding: 5px 10px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  background: #e9e7e1;
+  color: #3b4152;
+}
+
+.trash-actions button:hover { background: #dedbd3; }
+.trash-actions .danger { color: #b5442b; }
+
+.trash-empty { padding: 22px 0; text-align: center; font-size: 12px; color: #8a92a6; }
 
 .side-foot {
   padding: 0 8px;
@@ -787,8 +867,41 @@ input { font: inherit; }
 .tool-menu button:hover { background: var(--accent-soft); color: var(--accent); }
 .tool-menu button.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .tool-menu button.active::after { content: '✓'; float: right; font-size: 11px; }
-#contextPalette { grid-template-columns: repeat(3, 82px); }
-#contextPalette.sub { grid-template-columns: repeat(2, minmax(64px, 1fr)); }
+/* 右键工具面板：单列；悬停「图形」在右侧展开一列子菜单 */
+#contextPalette { grid-template-columns: 118px; max-height: 74vh; overflow: auto; }
+#contextPalette button { text-align: left; }
+#contextSub { grid-template-columns: 100px; }
+#contextSub.brush { grid-template-columns: 168px; }
+
+#contextSub .ctx-bs-row { display: flex; gap: 4px; }
+#contextSub .ctx-bs-row button { flex: 1; min-height: 28px; padding: 4px; text-align: center; }
+#contextSub .ctx-bs-swatches { display: flex; align-items: center; gap: 6px; padding: 2px 4px; }
+
+#contextSub .ctx-swatch {
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+#contextSub .ctx-swatch.active { border-color: #4f6fff; }
+
+#contextSub #ctxBrushColor {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 2px solid var(--line);
+  border-radius: 50%;
+  background: none;
+  overflow: hidden;
+}
+
+#contextSub .ctx-bs-size { display: flex; align-items: center; gap: 6px; padding: 2px 4px; }
+#contextSub .ctx-bs-size span { min-width: 34px; font-size: 11px; color: var(--muted); text-align: right; }
+#contextSub #ctxBrushW { flex: 1; width: auto; }
 .asset-drawer { position: fixed; inset: 0 0 0 auto; width: 380px; max-width: 92vw; z-index: 70; background: #fff; border-left: 1px solid var(--line); box-shadow: var(--shadow-lg); transform: translateX(105%); transition: transform .2s ease; display: flex; flex-direction: column; }
 .asset-drawer.open { transform: translateX(0); }
 .asset-actions { display: flex; gap: 6px; padding: 12px 18px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }

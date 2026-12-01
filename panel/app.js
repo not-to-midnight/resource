@@ -158,6 +158,7 @@
     ];
     return {
       boards: [b],
+      trashed: [],
       folders: [],
       activeBoardId: b.id,
       memos: [
@@ -215,7 +216,7 @@
       return drawings.some(function (d) { return d.tool === 'eraser'; }) ? bakeErasers(drawings) : drawings;
     }
 
-    s.boards = s.boards.filter(function (b) { return b && b.id; }).map(function (b) {
+    function normBoard(b) {
       var m = b.mode === 'finite' ? 'finite' : 'infinite';
       var bgOk = b.bg === 'blank' || b.bg === 'dot' || b.bg === 'grid' || b.bg === 'line';
       var bg = bgOk ? b.bg : (m === 'finite' ? 'blank' : 'dot');
@@ -249,15 +250,35 @@
         out.drawings = pages[out.activePage].drawings;
       }
       return out;
-    });
+    }
+    s.boards = s.boards.filter(function (b) { return b && b.id; }).map(normBoard);
+    s.trashed = Array.isArray(s.trashed) ? s.trashed.filter(function (b) { return b && b.id; }).map(function (b) {
+      var t = normBoard(b);
+      t.trashedAt = b.trashedAt || now();
+      return t;
+    }) : [];
     if (!s.boards.length) { var d = defaultState(); s.boards = d.boards; s.activeBoardId = d.activeBoardId; }
     if (!s.boards.some(function (b) { return b.id === s.activeBoardId; })) s.activeBoardId = s.boards[0].id;
     s.folders = Array.isArray(s.folders) ? s.folders.filter(function (f) { return f && f.id; }).map(function (f) {
-      return { id: f.id, name: f.name || '未命名文件夹', collapsed: !!f.collapsed };
+      return { id: f.id, name: f.name || '未命名文件夹', collapsed: !!f.collapsed, parentId: typeof f.parentId === 'string' && f.parentId ? f.parentId : null };
     }) : [];
+    // 清理无效/成环的父子引用
+    var folderMap = {};
+    s.folders.forEach(function (f) { folderMap[f.id] = f; });
+    s.folders.forEach(function (f) {
+      if (f.parentId && (!folderMap[f.parentId] || f.parentId === f.id)) f.parentId = null;
+    });
+    s.folders.forEach(function (f) {
+      var seen = {}, cur = f;
+      while (cur && cur.parentId) {
+        if (seen[cur.id]) { cur.parentId = null; break; }
+        seen[cur.id] = true;
+        cur = folderMap[cur.parentId];
+      }
+    });
     // 清理指向已删除文件夹的引用
     s.boards.forEach(function (b) {
-      if (b.folderId && !s.folders.some(function (f) { return f.id === b.folderId; })) b.folderId = null;
+      if (b.folderId && !folderMap[b.folderId]) b.folderId = null;
     });
     s.memos = Array.isArray(s.memos) ? s.memos.filter(function (m) { return m && m.id; }).map(function (m) {
       return { id: m.id, text: String(m.text || ''), done: !!m.done, createdAt: m.createdAt || now() };
@@ -275,8 +296,8 @@
 
   /* 有限画板的 elements/drawings 是 pages[activePage] 的别名，
      序列化时剔除，避免同一份数据存两遍 */
-  function boardsForStore() {
-    return state.boards.map(function (b) {
+  function storeBoards(list) {
+    return (list || []).map(function (b) {
       if (b.mode === 'finite' && Array.isArray(b.pages) && b.pages.length) {
         var c = {};
         for (var k in b) { if (k !== 'elements' && k !== 'drawings') c[k] = b[k]; }
@@ -285,16 +306,127 @@
       return b;
     });
   }
+  function boardsForStore() { return storeBoards(state.boards); }
 
   function persist() {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(function () {
       try {
-        localStorage.setItem(KEY, JSON.stringify({ boards: boardsForStore(), folders: state.folders || [], activeBoardId: state.activeBoardId, memos: state.memos }));
+        localStorage.setItem(KEY, JSON.stringify({ boards: boardsForStore(), trashed: storeBoards(state.trashed), folders: state.folders || [], activeBoardId: state.activeBoardId, memos: state.memos }));
       } catch (e) {
         toast('本地存储空间不足，请删除部分图片后再试');
       }
     }, 250);
+    serverSave();
+  }
+
+  /* ---------------- 存档写入仓库目录 panel/data ---------------- */
+
+  var serverSync = { timer: null, busy: false, again: false, known: {}, dead: false, ready: false, loaded: false };
+
+  function assetExt(type) {
+    var t = (type || 'image/png').split('/')[1] || 'png';
+    if (t === 'jpeg') t = 'jpg';
+    return t.replace(/[^a-z0-9]/g, '') || 'png';
+  }
+
+  function serverSnapshot() {
+    return {
+      boards: boardsForStore(),
+      trashed: storeBoards(state.trashed),
+      folders: state.folders || [],
+      activeBoardId: state.activeBoardId,
+      memos: state.memos
+    };
+  }
+
+  function serverSave() {
+    if (!serverSync.ready || serverSync.dead) return;
+    clearTimeout(serverSync.timer);
+    serverSync.timer = setTimeout(serverFlush, 900);
+  }
+
+  function serverFlush() {
+    if (serverSync.dead || !serverSync.ready) return;
+    if (serverSync.busy) { serverSync.again = true; return; }
+    serverSync.busy = true;
+    var list = [];
+    Promise.all([
+      assetTx('assets', 'readonly', function (s) { return s.getAll(); }),
+      assetTx('folders', 'readonly', function (s) { return s.getAll(); })
+    ]).then(function (r) {
+      list = r[0] || [];
+      var chain = Promise.resolve();
+      list.forEach(function (a) {
+        if (serverSync.known[a.id]) return;
+        var ext = assetExt(a.type);
+        chain = chain.then(function () {
+          return fetch('/api/asset?id=' + encodeURIComponent(a.id) + '&ext=' + ext, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: a.blob
+          }).then(function (res) { if (res.ok) serverSync.known[a.id] = a.id + '.' + ext; });
+        });
+      });
+      return chain.then(function () {
+        var index = list.filter(function (a) { return !!serverSync.known[a.id]; }).map(function (a) {
+          return { id: a.id, name: a.name, folderId: a.folderId || null, createdAt: a.createdAt || 0, type: a.type, file: serverSync.known[a.id] };
+        });
+        return fetch('/api/data', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ payload: serverSnapshot(), assetFolders: r[1] || [], assets: index })
+        });
+      });
+    }).then(function (res) {
+      if (res && res.ok === false) serverSync.dead = true;
+    }).catch(function () {
+      serverSync.dead = true;
+    }).then(function () {
+      serverSync.busy = false;
+      if (serverSync.again && !serverSync.dead) serverFlush();
+    });
+  }
+
+  /* 打开页面时优先读取仓库里的存档，并恢复截图库图片 */
+  function serverBoot() {
+    fetch('/api/data', { cache: 'no-store' }).then(function (res) {
+      if (!res.ok) throw new Error('no data');
+      return res.json();
+    }).then(function (data) {
+      var p = data && data.payload;
+      if (!p || !Array.isArray(p.boards) || !p.boards.length) throw new Error('empty');
+      serverSync.known = {};
+      (data.assets || []).forEach(function (a) {
+        if (a && a.id) serverSync.known[a.id] = a.file || (a.id + '.' + assetExt(a.type));
+      });
+      return Promise.all([
+        Promise.all((data.assetFolders || []).map(function (f) { return assetTx('folders', 'readwrite', function (s) { return s.put(f); }); })),
+        Promise.all((data.assets || []).map(function (a) {
+          if (!a || !a.id) return null;
+          return assetTx('assets', 'readonly', function (s) { return s.get(a.id); }).then(function (exist) {
+            if (exist || !a.file) return null;
+            return fetch('/data/assets/' + encodeURIComponent(a.file)).then(function (res) { return res.ok ? res.blob() : null; }).then(function (blob) {
+              if (!blob) return null;
+              return assetTx('assets', 'readwrite', function (s) { return s.put({ id: a.id, name: a.name, folderId: a.folderId || null, createdAt: a.createdAt || now(), type: a.type || blob.type, blob: blob }); });
+            });
+          });
+        }))
+      ]).then(function () {
+        state = normalize(p);
+        try { localStorage.setItem(KEY, JSON.stringify(p)); } catch (e) { /* ignore */ }
+        selection = null;
+        editingId = null;
+        serverSync.loaded = true;
+        serverSync.ready = true;
+        renderAll();
+        if (typeof renderAssets === 'function') renderAssets();
+        toast('已从 data/workspace.json 载入存档');
+      });
+    }).catch(function () {
+      serverSync.ready = true;
+      serverFlush();
+    });
   }
 
   function markDirty() {
@@ -312,7 +444,7 @@
 
   function snapshotJSON() {
     /* 视图位置和缩放不属于内容编辑，不进入撤销历史 */
-    return JSON.stringify({ boards: boardsForStore(), folders: state.folders || [] }, function (key, value) {
+    return JSON.stringify({ boards: boardsForStore(), trashed: storeBoards(state.trashed), folders: state.folders || [] }, function (key, value) {
       return key === 'view' ? undefined : value;
     });
   }
@@ -322,6 +454,7 @@
     state.boards.forEach(function (b) { views[b.id] = b.view; });
     var snap = JSON.parse(json);
     state.boards = snap.boards || [];
+    state.trashed = Array.isArray(snap.trashed) ? snap.trashed : [];
     state.folders = Array.isArray(snap.folders) ? snap.folders : [];
     if (!state.boards.length) return;
     state.boards.forEach(function (b) {
@@ -402,10 +535,11 @@
     sel.addRange(r);
   }
 
-  function makeBoardItem(b, inFolder) {
+  function makeBoardItem(b, inFolder, depth) {
     var item = document.createElement('div');
     item.className = 'board-item' + (b.id === state.activeBoardId ? ' active' : '') + (inFolder ? ' in-folder' : '');
     item.dataset.id = b.id;
+    if (inFolder && depth > 1) item.style.marginLeft = (20 + (depth - 1) * 14) + 'px';
 
     var dot = document.createElement('div');
     dot.className = 'board-dot';
@@ -433,7 +567,7 @@
     var del = document.createElement('button');
     del.className = 'board-del';
     del.textContent = '×';
-    del.title = '删除画板';
+    del.title = '移到回收站';
 
     item.appendChild(dot);
     item.appendChild(meta);
@@ -485,9 +619,11 @@
     return item;
   }
 
-  function makeFolderBlock(f) {
+  function makeFolderBlock(f, depth) {
+    depth = depth || 0;
     var wrap = document.createElement('div');
     wrap.className = 'folder-block';
+    if (depth) wrap.style.marginLeft = (depth * 14) + 'px';
 
     var head = document.createElement('div');
     head.className = 'folder-head';
@@ -510,9 +646,20 @@
     var sub = document.createElement('span');
     sub.className = 'board-sub';
     var kids = state.boards.filter(function (b) { return b.folderId === f.id; });
-    sub.textContent = kids.length + ' 个画板';
+    var subs = (state.folders || []).filter(function (x) { return x.parentId === f.id; });
+    sub.textContent = kids.length + ' 画板' + (subs.length ? ' · ' + subs.length + ' 子文件夹' : '');
     meta.appendChild(name);
     meta.appendChild(sub);
+
+    var move = document.createElement('button');
+    move.className = 'folder-rename';
+    move.textContent = '📁';
+    move.title = '移动到文件夹 / 新建子文件夹';
+
+    var rename = document.createElement('button');
+    rename.className = 'folder-rename';
+    rename.textContent = '✎';
+    rename.title = '重命名文件夹';
 
     var del = document.createElement('button');
     del.className = 'board-del';
@@ -522,25 +669,47 @@
     head.appendChild(caret);
     head.appendChild(ico);
     head.appendChild(meta);
+    head.appendChild(move);
+    head.appendChild(rename);
     head.appendChild(del);
     wrap.appendChild(head);
 
-    if (!f.collapsed) {
-      if (!kids.length) {
-        var empty = document.createElement('div');
-        empty.className = 'folder-empty';
-        empty.textContent = '空文件夹 · 点画板右侧 📁 移入';
-        wrap.appendChild(empty);
-      } else {
-        kids.forEach(function (b) { wrap.appendChild(makeBoardItem(b, true)); });
-      }
+    /* 子项始终构建，折叠只切换显隐，避免重渲染打断双击重命名 */
+    var kidsBox = document.createElement('div');
+    kidsBox.className = 'folder-kids';
+    if (f.collapsed) kidsBox.hidden = true;
+    if (!kids.length && !subs.length) {
+      var empty = document.createElement('div');
+      empty.className = 'folder-empty';
+      empty.textContent = '空文件夹 · 点 📁 建子文件夹或移入画板';
+      kidsBox.appendChild(empty);
+    } else {
+      subs.forEach(function (sf) { kidsBox.appendChild(makeFolderBlock(sf, depth + 1)); });
+      kids.forEach(function (b) { kidsBox.appendChild(makeBoardItem(b, true, depth + 1)); });
     }
+    wrap.appendChild(kidsBox);
 
+    var clickTimer = null;
     head.addEventListener('click', function (e) {
-      if (e.target === del || name.getAttribute('contenteditable') === 'true') return;
-      f.collapsed = !f.collapsed;
-      persist();
-      renderSidebar();
+      if (e.target === del || e.target === rename || e.target === move) return;
+      if (name.getAttribute('contenteditable') === 'true') return;
+      if (e.detail > 1) { clearTimeout(clickTimer); return; }
+      clickTimer = setTimeout(function () {
+        f.collapsed = !f.collapsed;
+        caret.textContent = f.collapsed ? '▸' : '▾';
+        kidsBox.hidden = !!f.collapsed;
+        persist();
+      }, 200);
+    });
+
+    rename.addEventListener('click', function (e) {
+      e.stopPropagation();
+      enterFolderRename(name, f);
+    });
+
+    move.addEventListener('click', function (e) {
+      e.stopPropagation();
+      openMoveFolderMenu(move, f.id);
     });
 
     del.addEventListener('click', function (e) {
@@ -577,9 +746,12 @@
 
   function renderSidebar() {
     boardCount.textContent = state.boards.length;
+    var tc = document.getElementById('trashCount');
+    if (tc) { tc.textContent = (state.trashed || []).length; tc.hidden = !(state.trashed || []).length; }
     boardList.innerHTML = '';
     (state.folders || []).forEach(function (f) {
-      boardList.appendChild(makeFolderBlock(f));
+      if (f.parentId) return;
+      boardList.appendChild(makeFolderBlock(f, 0));
     });
     state.boards.filter(function (b) { return !b.folderId; }).forEach(function (b) {
       boardList.appendChild(makeBoardItem(b, false));
@@ -813,6 +985,7 @@
       paintCanvas.style.cursor = brushState.tool === 'eraser' ? 'none' : 'crosshair';
       drawPaint();
     }
+    syncBrushSubUI();
   }
   function setActiveBrushWidth(v) {
     if (brushState.tool === 'eraser') {
@@ -824,6 +997,7 @@
       $('#brushW').value = brushState.width;
       $('#brushWLabel').textContent = brushState.width + 'px';
     }
+    syncBrushSubUI();
     if (!brushState.stroke) drawPaint();
   }
 
@@ -2197,24 +2371,58 @@
 
   var folderMenu = null;
 
-  function newFolder() {
+  function newFolder(parentId) {
     pushHistory();
-    var f = { id: uid(), name: '新建文件夹', collapsed: false };
+    var f = { id: uid(), name: '新建文件夹', collapsed: false, parentId: parentId || null };
     state.folders.push(f);
+    if (parentId) { var p = findFolder(parentId); if (p) p.collapsed = false; }
     markDirty();
     focusFolderId = f.id;
     renderSidebar();
+    return f;
   }
 
+  function findFolder(id) {
+    return (state.folders || []).filter(function (f) { return f.id === id; })[0] || null;
+  }
+
+  function folderDepth(f) {
+    var d = 0, cur = f, guard = 0;
+    while (cur && cur.parentId && guard++ < 30) {
+      cur = findFolder(cur.parentId);
+      if (cur) d++;
+    }
+    return d;
+  }
+
+  function folderSubtree(id) {
+    var ids = {};
+    ids[id] = true;
+    var changed = true;
+    while (changed) {
+      changed = false;
+      (state.folders || []).forEach(function (f) {
+        if (f.parentId && ids[f.parentId] && !ids[f.id]) { ids[f.id] = true; changed = true; }
+      });
+    }
+    return ids;
+  }
+
+  function indentStr(depth) { return new Array(depth + 1).join('　'); }
+
   function deleteFolder(id) {
-    var f = (state.folders || []).filter(function (x) { return x.id === id; })[0];
+    var f = findFolder(id);
     if (!f) return;
     var kids = state.boards.filter(function (b) { return b.folderId === id; });
+    var subs = (state.folders || []).filter(function (x) { return x.parentId === id; });
     var msg = '删除文件夹「' + f.name + '」？';
-    if (kids.length) msg += '\n里面的 ' + kids.length + ' 个画板会移到文件夹外部（画板本身不会被删除）。';
+    if (kids.length || subs.length) {
+      msg += '\n里面的 ' + kids.length + ' 个画板' + (subs.length ? '和 ' + subs.length + ' 个子文件夹' : '') + '会移到上一级（内容不会被删除）。';
+    }
     if (!window.confirm(msg)) return;
     pushHistory();
-    kids.forEach(function (b) { b.folderId = null; });
+    kids.forEach(function (b) { b.folderId = f.parentId || null; });
+    subs.forEach(function (s) { s.parentId = f.parentId || null; });
     state.folders = state.folders.filter(function (x) { return x.id !== id; });
     markDirty();
     renderSidebar();
@@ -2225,11 +2433,34 @@
     if (!b || b.folderId === folderId) { closeFolderMenu(); return; }
     pushHistory();
     b.folderId = folderId;
-    var f = (state.folders || []).filter(function (x) { return x.id === folderId; })[0];
+    var f = folderId ? findFolder(folderId) : null;
     if (f) f.collapsed = false;
     markDirty();
     closeFolderMenu();
     renderSidebar();
+  }
+
+  function moveFolderTo(id, parentId) {
+    var f = findFolder(id);
+    if (!f || id === parentId) { closeFolderMenu(); return; }
+    if (parentId && folderSubtree(id)[parentId]) { toast('不能移动到自己的子文件夹里'); closeFolderMenu(); return; }
+    pushHistory();
+    f.parentId = parentId || null;
+    var p = parentId ? findFolder(parentId) : null;
+    if (p) p.collapsed = false;
+    markDirty();
+    closeFolderMenu();
+    renderSidebar();
+  }
+
+  function placeFolderMenu(anchor) {
+    folderMenu.hidden = false;
+    var r = anchor.getBoundingClientRect();
+    var mw = folderMenu.offsetWidth, mh = folderMenu.offsetHeight;
+    folderMenu.style.left = Math.max(10, Math.min(window.innerWidth - mw - 10, r.right - mw)) + 'px';
+    var top = r.bottom + 6;
+    if (top + mh > window.innerHeight - 10) top = Math.max(10, r.top - mh - 6);
+    folderMenu.style.top = top + 'px';
   }
 
   function openFolderMenu(anchor, boardId) {
@@ -2239,7 +2470,7 @@
 
     (state.folders || []).forEach(function (f) {
       var btn = document.createElement('button');
-      btn.textContent = (b && b.folderId === f.id ? '✓  ' : '    ') + '📁 ' + f.name;
+      btn.textContent = (b && b.folderId === f.id ? '✓ ' : '') + indentStr(folderDepth(f)) + '📁 ' + f.name;
       btn.addEventListener('click', function () { moveBoardToFolder(boardId, f.id); });
       folderMenu.appendChild(btn);
     });
@@ -2266,7 +2497,7 @@
     nf.textContent = '＋ 新建文件夹并移入';
     nf.addEventListener('click', function () {
       pushHistory();
-      var nf2 = { id: uid(), name: '新建文件夹', collapsed: false };
+      var nf2 = { id: uid(), name: '新建文件夹', collapsed: false, parentId: null };
       state.folders.push(nf2);
       var bb = state.boards.filter(function (x) { return x.id === boardId; })[0];
       if (bb) bb.folderId = nf2.id;
@@ -2277,13 +2508,42 @@
     });
     folderMenu.appendChild(nf);
 
-    folderMenu.hidden = false;
-    var r = anchor.getBoundingClientRect();
-    var mw = folderMenu.offsetWidth, mh = folderMenu.offsetHeight;
-    folderMenu.style.left = Math.max(10, Math.min(window.innerWidth - mw - 10, r.right - mw)) + 'px';
-    var top = r.bottom + 6;
-    if (top + mh > window.innerHeight - 10) top = Math.max(10, r.top - mh - 6);
-    folderMenu.style.top = top + 'px';
+    placeFolderMenu(anchor);
+  }
+
+  /* 文件夹自身的移动 / 新建子文件夹菜单 */
+  function openMoveFolderMenu(anchor, folderId) {
+    if (!folderMenu) folderMenu = document.getElementById('folderMenu');
+    var f = findFolder(folderId);
+    if (!f) return;
+    folderMenu.innerHTML = '';
+    var blocked = folderSubtree(folderId);
+
+    (state.folders || []).forEach(function (x) {
+      if (blocked[x.id]) return;
+      var btn = document.createElement('button');
+      btn.textContent = (x.id === f.parentId ? '✓ ' : '') + indentStr(folderDepth(x)) + '📁 ' + x.name;
+      btn.addEventListener('click', function () { moveFolderTo(folderId, x.id); });
+      folderMenu.appendChild(btn);
+    });
+
+    var sep = document.createElement('div');
+    sep.className = 'menu-sep';
+    folderMenu.appendChild(sep);
+
+    if (f.parentId) {
+      var out = document.createElement('button');
+      out.textContent = '移出到根目录';
+      out.addEventListener('click', function () { moveFolderTo(folderId, null); });
+      folderMenu.appendChild(out);
+    }
+
+    var sub = document.createElement('button');
+    sub.textContent = '＋ 新建子文件夹';
+    sub.addEventListener('click', function () { closeFolderMenu(); newFolder(folderId); });
+    folderMenu.appendChild(sub);
+
+    placeFolderMenu(anchor);
   }
 
   function closeFolderMenu() {
@@ -2376,16 +2636,104 @@
     if (state.boards.length <= 1) { toast('至少保留一个画板'); return; }
     var b = state.boards.find(function (x) { return x.id === id; });
     if (!b) return;
-    if (!window.confirm('确定删除画板「' + b.name + '」？该操作不可恢复。')) return;
+    if (!window.confirm('把画板「' + b.name + '」移到回收站？')) return;
     pushHistory();
     state.boards = state.boards.filter(function (x) { return x.id !== id; });
+    b.trashedAt = now();
+    state.trashed.unshift(b);
     if (state.activeBoardId === id) {
       state.activeBoardId = state.boards[0].id;
       selection = null;
+      editingId = null;
     }
     persist();
     renderAll();
-    toast('画板已删除');
+    toast('已移到回收站');
+  }
+
+  /* ------------------------------ trash ------------------------------ */
+
+  function trashTime(ts) {
+    var d = new Date(ts || Date.now());
+    var p = function (n) { return n < 10 ? '0' + n : '' + n; };
+    return (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+
+  function renderTrash() {
+    var list = state.trashed || [];
+    var badge = document.getElementById('trashCount');
+    if (badge) { badge.textContent = list.length; badge.hidden = !list.length; }
+    var box = document.getElementById('trashList');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!list.length) {
+      box.innerHTML = '<div class="trash-empty">回收站是空的</div>';
+      return;
+    }
+    list.forEach(function (b) {
+      var row = document.createElement('div');
+      row.className = 'trash-item';
+      var info = document.createElement('div');
+      info.className = 'trash-info';
+      var nm = document.createElement('div');
+      nm.className = 'trash-name';
+      nm.textContent = b.name;
+      var meta = document.createElement('div');
+      meta.className = 'trash-meta';
+      meta.textContent = b.elements.length + ' 个元素 · ' + (b.mode === 'finite' ? '有限页' : '无限') + ' · 删除于 ' + trashTime(b.trashedAt);
+      info.appendChild(nm);
+      info.appendChild(meta);
+      var acts = document.createElement('div');
+      acts.className = 'trash-actions';
+      var rb = document.createElement('button');
+      rb.textContent = '恢复';
+      rb.addEventListener('click', function () { restoreBoard(b.id); });
+      var pb = document.createElement('button');
+      pb.className = 'danger';
+      pb.textContent = '彻底删除';
+      pb.addEventListener('click', function () { purgeBoard(b.id); });
+      acts.appendChild(rb);
+      acts.appendChild(pb);
+      row.appendChild(info);
+      row.appendChild(acts);
+      box.appendChild(row);
+    });
+  }
+
+  function restoreBoard(id) {
+    var b = (state.trashed || []).filter(function (x) { return x.id === id; })[0];
+    if (!b) return;
+    pushHistory();
+    state.trashed = state.trashed.filter(function (x) { return x.id !== id; });
+    if (b.folderId && !findFolder(b.folderId)) b.folderId = null;
+    delete b.trashedAt;
+    state.boards.push(b);
+    markDirty();
+    renderAll();
+    renderTrash();
+    toast('已恢复「' + b.name + '」');
+  }
+
+  function purgeBoard(id) {
+    var b = (state.trashed || []).filter(function (x) { return x.id === id; })[0];
+    if (!b) return;
+    if (!window.confirm('彻底删除「' + b.name + '」？该操作不可恢复。')) return;
+    pushHistory();
+    state.trashed = state.trashed.filter(function (x) { return x.id !== id; });
+    persist();
+    renderTrash();
+    toast('已彻底删除');
+  }
+
+  function clearTrash() {
+    var n = (state.trashed || []).length;
+    if (!n) { toast('回收站已经是空的'); return; }
+    if (!window.confirm('清空回收站？其中 ' + n + ' 个画板将被彻底删除，无法恢复。')) return;
+    pushHistory();
+    state.trashed = [];
+    persist();
+    renderTrash();
+    toast('回收站已清空');
   }
 
   /* ------------------------------ memos ------------------------------ */
@@ -2665,7 +3013,7 @@
   function backup() {
     Promise.all([assetTx('assets', 'readonly', function (s) { return s.getAll(); }), assetTx('folders', 'readonly', function (s) { return s.getAll(); })]).then(function (r) {
       Promise.all((r[0] || []).map(function (a) { return new Promise(function (resolve) { var fr = new FileReader(); fr.onload = function () { resolve({ id: a.id, name: a.name, folderId: a.folderId, createdAt: a.createdAt, data: fr.result }); }; fr.readAsDataURL(a.blob); }); })).then(function (assets) {
-        var blob = new Blob([JSON.stringify({ boards: boardsForStore(), folders: state.folders || [], activeBoardId: state.activeBoardId, memos: state.memos, assets: assets, assetFolders: r[1] || [] }, null, 2)], { type: 'application/json' });
+        var blob = new Blob([JSON.stringify({ boards: boardsForStore(), trashed: storeBoards(state.trashed), folders: state.folders || [], activeBoardId: state.activeBoardId, memos: state.memos, assets: assets, assetFolders: r[1] || [] }, null, 2)], { type: 'application/json' });
     var url = URL.createObjectURL(blob);
     var a = document.createElement('a');
     a.href = url;
@@ -2868,11 +3216,15 @@
   function closeNewBoardPop() { $('#newBoardPop').hidden = true; }
 
   $('#addBoardBtn').addEventListener('click', openNewBoardPop);
-  $('#newFolderBtn').addEventListener('click', newFolder);
+  $('#newFolderBtn').addEventListener('click', function () { newFolder(null); });
+  $('#trashBtn').addEventListener('click', function () { renderTrash(); $('#trashModal').hidden = false; });
+  $('#trashClose').addEventListener('click', function () { $('#trashModal').hidden = true; });
+  $('#trashClear').addEventListener('click', clearTrash);
+  $('#trashModal').addEventListener('click', function (e) { if (e.target === this) this.hidden = true; });
   document.addEventListener('pointerdown', function (e) {
     if (!folderMenu || folderMenu.hidden) return;
     if (folderMenu.contains(e.target)) return;
-    if (e.target.closest('.board-move')) return;
+    if (e.target.closest('.board-move') || e.target.closest('.folder-rename')) return;
     closeFolderMenu();
   }, true);
   window.addEventListener('blur', closeFolderMenu);
@@ -2985,12 +3337,9 @@
     if (sw) {
       brushState.color = sw.dataset.color;
       $('#brushColor').value = sw.dataset.color;
+      syncBrushSubUI();
       return;
     }
-    var undoBtn = e.target.closest('#brushUndo');
-    if (undoBtn) { undo(); updateHistoryBtns(); return; }
-    var redoBtn = e.target.closest('#brushRedo');
-    if (redoBtn) { redo(); updateHistoryBtns(); return; }
     var clearBtn = e.target.closest('#brushClear');
     if (clearBtn) {
       if (!currentBoard().drawings.length) return;
@@ -3007,14 +3356,17 @@
 
   $('#brushColor').addEventListener('input', function () {
     brushState.color = this.value;
+    syncBrushSubUI();
   });
   $('#brushW').addEventListener('input', function () {
     brushState.width = parseInt(this.value) || 2;
     $('#brushWLabel').textContent = brushState.width + 'px';
+    syncBrushSubUI();
   });
   $('#eraserW').addEventListener('input', function () {
     brushState.eraserWidth = parseInt(this.value) || 16;
     $('#eraserWLabel').textContent = brushState.eraserWidth + 'px';
+    syncBrushSubUI();
     if (!brushState.stroke) drawPaint();
   });
 
@@ -3104,6 +3456,8 @@
   });
 
   stage.addEventListener('dblclick', function (e) {
+    /* 画笔/套索/图形工具进行中时，双击不创建文字框 */
+    if (brushState.active || lasso.active || pendingShape) return;
     var blank = e.target === stage || e.target === canvas || e.target === paintCanvas || (e.target.classList && e.target.classList.contains('page-sheet'));
     if (!blank) return;
     var p = screenToWorld(e.clientX, e.clientY);
@@ -3142,7 +3496,7 @@
       var t = b.dataset.tool;
       b.classList.toggle('active', t === 'shape' ? !!pendingShape : t === key);
     });
-    $$('#contextPalette [data-shape]').forEach(function (b) {
+    $$('#contextSub [data-shape]').forEach(function (b) {
       b.classList.toggle('active', b.dataset.shape === pendingShape);
     });
     $$('#shapeMenu [data-shape]').forEach(function (b) {
@@ -3154,48 +3508,202 @@
     }
   }
   var PALETTE_ROOT = '<button data-tool="text">文字</button><button data-tool="sticky">便签</button><button data-tool="tag">标签</button><button data-tool="image">图片</button><button data-tool="shape">图形 ▸</button><button data-tool="brush">画笔</button><button data-tool="lasso">套索</button><button data-tool="bg">背景</button><button data-tool="assets">截图库</button>';
-  var PALETTE_SHAPES = '<button data-shape="rect">矩形</button><button data-shape="ellipse">圆形</button><button data-shape="line">直线</button><button data-shape="arrow">箭头</button><button data-tool="back">‹ 返回</button>';
-  function showContextPalette(x, y, point) {
-    var m = $('#contextPalette');
-    m.classList.remove('sub');
-    m.innerHTML = PALETTE_ROOT;
-    m.style.left = Math.max(8, Math.min(window.innerWidth - 270, x)) + 'px'; m.style.top = Math.max(8, Math.min(window.innerHeight - 220, y)) + 'px'; m.hidden = false; m.dataset.x = point.x; m.dataset.y = point.y;
+  var PALETTE_SHAPES = '<button data-shape="rect">矩形</button><button data-shape="ellipse">圆形</button><button data-shape="line">直线</button><button data-shape="arrow">箭头</button>';
+
+  var contextSubTimer = null;
+
+  function hideContextSub() {
+    clearTimeout(contextSubTimer);
+    var s = $('#contextSub');
+    if (s) s.hidden = true;
+  }
+
+  var BRUSH_SWATCHES = ['#1c2130', '#b5442b', '#2b6cb0', '#2f855a', '#7c4d9e'];
+
+  function brushSubHtml() {
+    return '<div class="ctx-bs-row">' +
+        '<button data-brush-tool="brush">画笔</button>' +
+        '<button data-brush-tool="eraser">橡皮</button>' +
+      '</div>' +
+      '<div class="ctx-bs-swatches">' +
+        BRUSH_SWATCHES.map(function (c) {
+          return '<button class="ctx-swatch" data-color="' + c + '" style="background:' + c + '"></button>';
+        }).join('') +
+        '<input type="color" id="ctxBrushColor" value="' + brushState.color + '" title="自定义颜色">' +
+      '</div>' +
+      '<div class="ctx-bs-size"><span id="ctxBrushWLabel"></span><input type="range" id="ctxBrushW"></div>' +
+      '<div class="ctx-bs-row">' +
+        '<button data-brush-act="clear">清空</button>' +
+        '<button data-brush-act="exit" title="退出画笔">退出</button>' +
+      '</div>';
+  }
+
+  function syncBrushSubUI() {
+    var s = $('#contextSub');
+    if (!s || s.hidden || s.dataset.mode !== 'brush') return;
+    $$('#contextSub [data-brush-tool]').forEach(function (b) {
+      b.classList.toggle('active', b.dataset.brushTool === brushState.tool);
+    });
+    $$('#contextSub .ctx-swatch').forEach(function (b) {
+      b.classList.toggle('active', b.dataset.color === brushState.color);
+    });
+    var cc = $('#ctxBrushColor');
+    if (cc) cc.value = brushState.color;
+    var r = $('#ctxBrushW');
+    if (r) {
+      r.min = brushState.tool === 'eraser' ? 4 : 1;
+      r.max = brushState.tool === 'eraser' ? 80 : 30;
+      r.value = currentBrushWidth();
+      var lbl = $('#ctxBrushWLabel');
+      if (lbl) lbl.textContent = currentBrushWidth() + 'px';
+    }
+  }
+
+  function ensureBrushMode() {
+    if (!brushState.active) enterBrushMode();
+  }
+
+  function showContextSub(anchorBtn, mode) {
+    var m = $('#contextPalette'), s = $('#contextSub');
+    if (!m || m.hidden) return;
+    clearTimeout(contextSubTimer);
+    mode = mode === 'brush' ? 'brush' : 'shape';
+    s.dataset.mode = mode;
+    s.classList.toggle('brush', mode === 'brush');
+    s.innerHTML = mode === 'brush' ? brushSubHtml() : PALETTE_SHAPES;
+    s.hidden = false;
+    var mr = m.getBoundingClientRect();
+    var ar = anchorBtn ? anchorBtn.getBoundingClientRect() : mr;
+    var sw = s.offsetWidth || 100, sh = s.offsetHeight;
+    var left = mr.right + 4;
+    if (left + sw > window.innerWidth - 8) left = Math.max(8, mr.left - sw - 4);
+    /* 与「图形」当前行对齐，鼠标横移即可进入子菜单，不用沿行号逐级走 */
+    var top = Math.min(Math.max(8, ar.top), Math.max(8, window.innerHeight - sh - 8));
+    s.style.left = left + 'px';
+    s.style.top = top + 'px';
     syncToolActive();
   }
-  $('#contextPalette').addEventListener('click', function (e) {
-    var b = e.target.closest('[data-tool],[data-shape]'); if (!b) return;
-    var m = this, x = Number(m.dataset.x), y = Number(m.dataset.y), tool = b.dataset.shape || b.dataset.tool;
-    /* 图形分组：在面板内展开/返回，不关闭面板 */
-    if (tool === 'shape') {
-      m.classList.add('sub');
-      m.innerHTML = PALETTE_SHAPES;
-      syncToolActive();
+
+  /* 有工具处于选中状态时，右键用于取消工具，而不是弹出工具面板 */
+  function cancelActiveTools() {
+    var active = false;
+    if (pendingShape) { pendingShape = null; active = true; }
+    if (brushState.active) { exitBrushMode(); active = true; }
+    if (lasso.active) { exitLassoMode(); active = true; }
+    if (active) syncToolActive();
+    return active;
+  }
+
+  function showContextPalette(x, y, point) {
+    if (cancelActiveTools()) return;
+    var m = $('#contextPalette');
+    hideContextSub();
+    m.innerHTML = PALETTE_ROOT;
+    m.hidden = false;
+    var mw = m.offsetWidth, mh = m.offsetHeight;
+    m.style.left = Math.max(8, Math.min(window.innerWidth - mw - 8, x)) + 'px';
+    m.style.top = Math.max(8, Math.min(window.innerHeight - mh - 8, y)) + 'px';
+    m.dataset.x = point.x;
+    m.dataset.y = point.y;
+    syncToolActive();
+  }
+
+  /* 悬停「图形」/「画笔」在右侧展开对应的一列；点击也可展开（触屏） */
+  $('#contextPalette').addEventListener('mouseover', function (e) {
+    var b = e.target.closest('[data-tool]');
+    if (b && b.dataset.tool === 'shape') showContextSub(b, 'shape');
+    else if (b && b.dataset.tool === 'brush') showContextSub(b, 'brush');
+    /* 经过其他行时不关闭子菜单，避免必须按行号逐级移动 */
+  });
+  $('#contextPalette').addEventListener('mouseleave', function () {
+    clearTimeout(contextSubTimer);
+    contextSubTimer = setTimeout(function () {
+      var s = $('#contextSub');
+      if (s && !s.hidden && !s.matches(':hover')) s.hidden = true;
+    }, 260);
+  });
+  $('#contextSub').addEventListener('mouseenter', function () { clearTimeout(contextSubTimer); });
+  $('#contextSub').addEventListener('mouseleave', function () { this.hidden = true; });
+  $('#contextSub').addEventListener('click', function (e) {
+    var m = $('#contextPalette');
+    if (this.dataset.mode === 'brush') {
+      var bt = e.target.closest('[data-brush-tool]');
+      if (bt) { ensureBrushMode(); setBrushTool(bt.dataset.brushTool); syncBrushSubUI(); return; }
+      var sw = e.target.closest('.ctx-swatch');
+      if (sw) {
+        ensureBrushMode();
+        brushState.color = sw.dataset.color;
+        $('#brushColor').value = brushState.color;
+        syncBrushSubUI();
+        return;
+      }
+      var act = e.target.closest('[data-brush-act]');
+      if (!act) return;
+      var a = act.dataset.brushAct;
+      if (a === 'clear') {
+        if (!currentBoard().drawings.length) { toast('当前页没有笔迹'); return; }
+        if (!window.confirm('确定清空当前页上的所有笔迹？')) return;
+        pushHistory();
+        currentBoard().drawings.length = 0;
+        markDirty();
+        drawPaint();
+      } else if (a === 'exit') {
+        exitBrushMode();
+        m.hidden = true;
+        hideContextSub();
+      }
       return;
     }
-    if (tool === 'back') {
-      m.classList.remove('sub');
-      m.innerHTML = PALETTE_ROOT;
-      syncToolActive();
+    var b = e.target.closest('[data-shape]'); if (!b) return;
+    var x = Number(m.dataset.x), y = Number(m.dataset.y);
+    m.hidden = true;
+    hideContextSub();
+    beginShape(b.dataset.shape, { x: x, y: y });
+  });
+
+  /* 画笔子菜单里的颜色 / 粗细实时同步到画笔栏与笔触 */
+  $('#contextSub').addEventListener('input', function (e) {
+    if (e.target.id === 'ctxBrushW') {
+      ensureBrushMode();
+      setActiveBrushWidth(parseInt(e.target.value, 10) || 1);
+      syncBrushSubUI();
+    } else if (e.target.id === 'ctxBrushColor') {
+      ensureBrushMode();
+      brushState.color = e.target.value;
+      $('#brushColor').value = e.target.value;
+      syncBrushSubUI();
+    }
+  });
+  $('#contextPalette').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-tool]'); if (!b) return;
+    var m = this, x = Number(m.dataset.x), y = Number(m.dataset.y), tool = b.dataset.tool;
+    if (tool === 'shape') { showContextSub(b, 'shape'); return; }
+    if (tool === 'brush') {
+      if (brushState.active) { m.hidden = true; hideContextSub(); exitBrushMode(); return; }
+      enterBrushMode();
+      showContextSub(b, 'brush');
       return;
     }
     m.hidden = true;
-    m.classList.remove('sub');
+    hideContextSub();
     if (tool === 'text') addText(x, y);
     else if (tool === 'sticky') { addSticky(); var el = currentBoard().elements[currentBoard().elements.length - 1]; el.x = x; el.y = y; syncNode(el); }
     else if (tool === 'tag') { addTag(); var tag = currentBoard().elements[currentBoard().elements.length - 1]; tag.x = x; tag.y = y; syncNode(tag); }
     else if (tool === 'image') $('#assetInput').click();
-    else if (tool === 'brush') { if (brushState.active) exitBrushMode(); else enterBrushMode(); }
     else if (tool === 'lasso') { if (lasso.active) exitLassoMode(); else enterLassoMode(); }
     else if (tool === 'bg') $('#bgBtn').click();
     else if (tool === 'assets') $('#assetsOpen').click();
-    else if (shapeNames[tool]) beginShape(tool, { x: x, y: y });
   });
   /* 画布区域一律屏蔽浏览器原生右键菜单；capture 阶段执行，避免被其他处理器中断 */
   function blockNativeContextMenu(e) {
     if (e.target && e.target.closest && e.target.closest('#stage')) e.preventDefault();
   }
   document.addEventListener('contextmenu', blockNativeContextMenu, true);
-  document.addEventListener('pointerdown', function (e) { var m = $('#contextPalette'); if (!m.hidden && !m.contains(e.target)) m.hidden = true; }, true);
+  document.addEventListener('pointerdown', function (e) {
+    var m = $('#contextPalette'), s = $('#contextSub');
+    if (!m.hidden && !m.contains(e.target) && !(s && s.contains(e.target))) m.hidden = true;
+    if (s && !s.hidden && !s.contains(e.target) && !m.contains(e.target)) s.hidden = true;
+  }, true);
 
   /* 拖动画布时禁止浏览器原生拖拽/文本选择：
      否则会把图片或选中文字拖到标签栏，触发浏览器新开页面 */
@@ -3428,7 +3936,13 @@
   });
 
   window.addEventListener('beforeunload', function () {
-    try { localStorage.setItem(KEY, JSON.stringify({ boards: boardsForStore(), folders: state.folders || [], activeBoardId: state.activeBoardId, memos: state.memos })); } catch (e) { /* ignore */ }
+    try { localStorage.setItem(KEY, JSON.stringify({ boards: boardsForStore(), trashed: storeBoards(state.trashed), folders: state.folders || [], activeBoardId: state.activeBoardId, memos: state.memos })); } catch (e) { /* ignore */ }
+    /* 关闭页面时补一次存档，避免最后 1 秒内的改动丢失 */
+    try {
+      if (serverSync.ready && !serverSync.dead && navigator.sendBeacon) {
+        navigator.sendBeacon('/api/data', new Blob([JSON.stringify({ payload: serverSnapshot() })], { type: 'application/json' }));
+      }
+    } catch (e) { /* ignore */ }
   });
 
   /* ------------------------------ init ------------------------------ */
@@ -3448,6 +3962,9 @@
   renderAll();
   resizePaintCanvas();
   drawPaint();
+
+  /* 仓库目录里的存档优先于浏览器本地缓存 */
+  serverBoot();
 
   if (!state.memos.length && state.boards.length === 1 && !state.boards[0].elements.length) {
     // 保持空画板干净
