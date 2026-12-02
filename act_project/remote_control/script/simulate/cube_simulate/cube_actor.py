@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 from typing import Optional
 
+import mujoco
+
 from simulate.config import CUBE_INITIAL_POS
 from simulate.env_simulate.env_actor import EnvActor
 
@@ -85,14 +87,14 @@ class CubeActor:
     def apply_to_sim(self) -> None:
         """把当前 CubeData 写进仿真 freejoint；与上次相同时跳过，避免反复清零速度。"""
         env = self._env
-        if env is None or self._qpos_adr is None:
+        if env is None or self._qpos_adr is None or self._dof_adr is None:
             return
-        POS = tuple(float(v) for v in self.data.pos)
-        ROT = tuple(float(v) for v in self.data.rot) if self.data.rot is not None else self._last_rot
-        if ROT is None:
-            return
-        SIZE = float(self.data.size_mm)
         with env.sim_lock:
+            POS = tuple(float(v) for v in self.data.pos)
+            ROT = tuple(float(v) for v in self.data.rot) if self.data.rot is not None else self._last_rot
+            if ROT is None:
+                return
+            SIZE = float(self.data.size_mm)
             data = env.data
             if data is None:
                 return
@@ -104,3 +106,26 @@ class CubeActor:
             if SIZE != self._last_size and self._geom_id is not None:
                 env.model.geom_size[self._geom_id, :] = SIZE / 2000.0
                 self._last_size = SIZE
+
+    def commit_pose_to_sim(self) -> None:
+        """原子提交当前位姿，并同步 MuJoCo 派生状态。"""
+        env = self._env
+        if (
+            env is None
+            or self._qpos_adr is None
+            or self._dof_adr is None
+            or env.model is None
+            or env.data is None
+        ):
+            return
+        with env.sim_lock:
+            POS = tuple(float(v) for v in self.data.pos)
+            ROT = tuple(float(v) for v in self.data.rot) if self.data.rot is not None else None
+            if ROT is None:
+                return
+            data = env.data
+            data.qpos[self._qpos_adr:self._qpos_adr + 3] = POS
+            data.qpos[self._qpos_adr + 3:self._qpos_adr + 7] = ROT
+            data.qvel[self._dof_adr:self._dof_adr + 6] = 0
+            mujoco.mj_forward(env.model, data)
+            self._last_pos, self._last_rot = POS, ROT

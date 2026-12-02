@@ -1,8 +1,7 @@
-import time
+import threading
 from typing import Any, Optional
 
 import mujoco
-
 from simulate.arm_simulate.arm_actor import ArmActor
 from simulate.config import FPS, HEIGHT, WIDTH
 from simulate.cube_simulate.cube_actor import CubeActor
@@ -28,7 +27,10 @@ except ImportError:
 
 
 def render_loop(
-    env: EnvActor, actor: ArmActor, stop_event: Any, cube_actor: Optional[CubeActor] = None
+    stop_event: threading.Event,
+    env: EnvActor,
+    actor: ArmActor,
+    cube_actor: Optional[CubeActor] = None,
 ) -> None:
     try:
         MODEL = env.model
@@ -85,4 +87,5 @@ def render_loop(
 
         actor.set_frames(jpg_bytes, wrist_jpg_bytes, chase_jpg_bytes)
 
-        time.sleep(1.0 / FPS)
+        if stop_event.wait(1.0 / FPS):
+            return

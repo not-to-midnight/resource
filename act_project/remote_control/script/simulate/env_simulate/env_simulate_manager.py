@@ -18,6 +18,8 @@ if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
 from function.LogicSystem import BaseService, LogicSystem
+from function.TaskHandle import TaskHandle
+from function.TaskSystem import TaskSystem
 from simulate.config import MESH_DIR, URDF
 from simulate.cube_simulate.cube_simulate_manager import CubeSimulateManager
 from simulate.env_simulate.env_actor import EnvActor
@@ -32,8 +34,6 @@ class EnvSimulateManager(BaseService):
     def __init__(self) -> None:
         self._actor: EnvActor = EnvActor()
         self._init_lock: threading.Lock = threading.Lock()
-        self._render_thread: threading.Thread | None = None
-        self._render_stop_event: threading.Event = threading.Event()
         self._running: bool = False
 
     def init(self, *args: object, **kwargs: object) -> None:
@@ -52,24 +52,30 @@ class EnvSimulateManager(BaseService):
 
         ARM_ACTOR = LogicSystem.getInstance().get(ArmSimulateManager).actor
         CUBE_ACTOR = LogicSystem.getInstance().get(CubeSimulateManager).get_cubes().get(0)
-        self._render_stop_event.clear()
-        self._render_thread = threading.Thread(
-            target=render_loop,
-            args=(self._actor, ARM_ACTOR, self._render_stop_event, CUBE_ACTOR),
-            name="env-render",
-            daemon=True,
-        )
-        self._render_thread.start()
+
+        STOP_EVENT = threading.Event()
+
+        def run() -> None:
+            render_loop(STOP_EVENT, self._actor, ARM_ACTOR, CUBE_ACTOR)
+
+        HANDLE = TaskHandle("env-render", run, STOP_EVENT)
+        TaskSystem.getInstance().submit(HANDLE)
         self._running = True
 
     def stop(self) -> None:
         if not self._running:
             return
         self._running = False
-        self._render_stop_event.set()
-        if self._render_thread is not None:
-            self._render_thread.join(timeout=2.0)
-            self._render_thread = None
+        TASK_SYSTEM = TaskSystem.getInstance()
+        try:
+            TASK = TASK_SYSTEM.get_task_by_name("env-render")
+        except KeyError:
+            pass
+        else:
+            TASK_ID = TASK.task_id
+            if TASK_ID is not None:
+                TASK_SYSTEM.cancel(TASK_ID)
+                TASK.join(timeout_s=2.0)
         print("[EnvSimulate] 已停止")
 
     # ---------- Get ----------

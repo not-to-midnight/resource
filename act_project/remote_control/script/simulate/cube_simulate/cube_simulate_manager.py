@@ -134,6 +134,7 @@ class CubeSimulateManager(BaseService):
         ROT = self._random_yaw_quaternion()
         CUBE.set_pose(POS)
         CUBE.set_rotation(ROT)
+        CUBE.commit_pose_to_sim()
 
         W, X, Y, Z = ROT
         YAW_DEG = round(

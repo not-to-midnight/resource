@@ -10,7 +10,6 @@ import math
 import os
 import sys
 import threading
-import time
 from typing import Any, Optional
 
 import numpy as np
@@ -20,6 +19,8 @@ if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
 from function.LogicSystem import BaseService, LogicSystem
+from function.TaskHandle import TaskHandle
+from function.TaskSystem import TaskSystem
 
 from simulate.arm_simulate.arm_manager import ArmSimulateManager
 from simulate.config import IK_INITIAL_GRIPPER_MM
@@ -37,9 +38,6 @@ class GraspSimulateManager(BaseService):
     def __init__(self, actor: Optional[GraspActor] = None) -> None:
         self._actor: GraspActor = actor if actor is not None else GraspActor()
         self._running: bool = False
-        self._grasp_thread: Optional[threading.Thread] = None
-        self._loop_thread: Optional[threading.Thread] = None
-        self._loop_stop: Optional[threading.Event] = None
 
     def init(self) -> None:
         self.start()
@@ -54,13 +52,19 @@ class GraspSimulateManager(BaseService):
 
     def stop(self) -> None:
         self._running = False
-        if self._loop_stop is not None:
-            self._loop_stop.set()
-        for thread in (self._grasp_thread, self._loop_thread):
-            if thread is not None and thread.is_alive() and thread is not threading.current_thread():
-                thread.join(timeout=1.0)
-        self._grasp_thread = None
-        self._loop_thread = None
+        TASK_SYSTEM = TaskSystem.getInstance()
+        TASKS: list[TaskHandle] = []
+        for NAME in ("grasp-run", "grasp-loop"):
+            try:
+                TASKS.append(TASK_SYSTEM.get_task_by_name(NAME))
+            except KeyError:
+                pass
+        for TASK in TASKS:
+            TASK_ID = TASK.task_id
+            if TASK_ID is not None:
+                TASK_SYSTEM.cancel(TASK_ID)
+        for TASK in TASKS:
+            TASK.join(timeout_s=1.0)
 
     # ---------- Set ----------
     def set_actor(self, actor: GraspActor) -> None:
@@ -101,17 +105,21 @@ class GraspSimulateManager(BaseService):
             RESULT.update(ok=False, stage="descend", reason=f"抓取位姿不可达：{GRASP_POS}")
             return RESULT
 
-        THREAD = threading.Thread(
-            target=self._grasp_run,
-            args=(record, RESULT),
-            name="grasp-run",
-            daemon=True,
-        )
-        self._grasp_thread = THREAD
-        THREAD.start()
+        STOP_EVENT = threading.Event()
+
+        def run() -> None:
+            self._grasp_run(STOP_EVENT, record, RESULT)
+
+        HANDLE = TaskHandle("grasp-run", run, STOP_EVENT)
+        TaskSystem.getInstance().submit(HANDLE)
         return RESULT
 
-    def _grasp_run(self, record: bool, result: dict[str, Any]) -> None:
+    def _grasp_run(
+        self,
+        stop_event: threading.Event,
+        record: bool,
+        result: dict[str, Any],
+    ) -> None:
         """四段抓取流水线的后台实现；共用一次 begin/end_motion。"""
         ARM = self.arm
         ARM_ACTOR = ARM.actor
@@ -153,29 +161,34 @@ class GraspSimulateManager(BaseService):
             ARM_ACTOR.set_gripper_mm(self.actor.approach_open_mm)
             Q_NOW = np.array(ARM_ACTOR.get_arm_qpos(), dtype=float)
             DUR = ARM.start_trajectory(ARM_ACTOR, Q_NOW, Q_HOVER, release_on_finish=False)
-            time.sleep(DUR + 0.2)
+            if stop_event.wait(DUR + 0.2):
+                return
 
             # -------- stage 2: descend（垂直下降到抓取位姿） --------
             Q_NOW = np.array(ARM_ACTOR.get_arm_qpos(), dtype=float)
             DUR = ARM.start_trajectory(ARM_ACTOR, Q_NOW, Q_GRASP, release_on_finish=False)
-            time.sleep(DUR + 0.2)
+            if stop_event.wait(DUR + 0.2):
+                return
 
             # -------- stage 3: close（两指夹紧，靠摩擦真实抓取） --------
             ARM_ACTOR.set_gripper_mm(self.actor.close_mm)
-            time.sleep(0.4)
+            if stop_event.wait(0.4):
+                return
 
             # -------- stage 4: lift（抬升；IK 失败则复用已验证可达的 hover 解） --------
             SOLVE_LIFT = ARM.solve_along_line(ARM_ACTOR, Q_GRASP, GRASP_POS, LIFT_POS, GRASP_ROT)
             Q_LIFT = SOLVE_LIFT["_q_goal"].copy() if SOLVE_LIFT.get("ok") else Q_HOVER
             Q_NOW = np.array(ARM_ACTOR.get_arm_qpos(), dtype=float)
             DUR = ARM.start_trajectory(ARM_ACTOR, Q_NOW, Q_LIFT, release_on_finish=False)
-            time.sleep(DUR + 0.2)
+            if stop_event.wait(DUR + 0.2):
+                return
 
             result["ok"] = True
             result["final_pos"] = LIFT_POS
         except Exception as e:
             result.update(ok=False, reason=str(e))
         finally:
+            ARM.cancel_trajectory()
             if MONITOR is not None:
                 MONITOR.stop_recording(
                     RECORD_ID,
@@ -186,40 +199,55 @@ class GraspSimulateManager(BaseService):
 
     def start_loop(self, count: int = 10, record: bool = False) -> dict[str, Any]:
         """循环 N 次：随机 cube → 抓取；record=True 时每轮都落一条 monitor 记录。"""
-        if self._loop_thread is not None and self._loop_thread.is_alive():
-            return {"ok": False, "reason": "循环已在执行"}
-        self._loop_stop = threading.Event()
-        self._loop_thread = threading.Thread(
-            target=self._loop_run,
-            args=(count, record, self._loop_stop),
-            name="grasp-loop",
-            daemon=True,
-        )
-        self._loop_thread.start()
+        try:
+            LOOP_TASK = TaskSystem.getInstance().get_task_by_name("grasp-loop")
+        except KeyError:
+            pass
+        else:
+            if not LOOP_TASK.done:
+                return {"ok": False, "reason": "循环已在执行"}
+
+        STOP_EVENT = threading.Event()
+
+        def run() -> None:
+            self._loop_run(STOP_EVENT, count, record)
+
+        HANDLE = TaskHandle("grasp-loop", run, STOP_EVENT)
+        TaskSystem.getInstance().submit(HANDLE)
         return {"ok": True, "count": count, "recording": record}
 
     def stop_loop(self) -> dict[str, Any]:
-        if self._loop_stop is not None:
-            self._loop_stop.set()
+        TASK_SYSTEM = TaskSystem.getInstance()
+        try:
+            LOOP_TASK = TASK_SYSTEM.get_task_by_name("grasp-loop")
+        except KeyError:
+            pass
+        else:
+            TASK_ID = LOOP_TASK.task_id
+            if TASK_ID is not None:
+                TASK_SYSTEM.cancel(TASK_ID)
         return {"ok": True, "loop": False}
 
-    def _loop_run(self, count: int, record: bool, stop_evt: threading.Event) -> None:
+    def _loop_run(
+        self,
+        stop_event: threading.Event,
+        count: int,
+        record: bool,
+    ) -> None:
         """循环体：randomize_cube → move_to_cube。"""
         ARM_ACTOR = self.arm.actor
         for _ in range(count):
-            if stop_evt.is_set():
-                break
+            if stop_event.is_set():
+                return
             LogicSystem.getInstance().get(CubeSimulateManager).randomize_cube()
             self.move_to_cube(record=record)
             wait_start = 5.0
             while not ARM_ACTOR.motion_busy and wait_start > 0:
-                if stop_evt.is_set():
+                if stop_event.wait(0.05):
                     return
-                time.sleep(0.05)
                 wait_start -= 0.05
             timeout = 60.0
             while ARM_ACTOR.motion_busy and timeout > 0:
-                if stop_evt.is_set():
+                if stop_event.wait(0.2):
                     return
-                time.sleep(0.2)
                 timeout -= 0.2

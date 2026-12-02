@@ -9,7 +9,6 @@ import math
 import os
 import sys
 import threading
-import time
 from typing import Any, Optional
 
 import mujoco
@@ -21,6 +20,8 @@ if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
 from function.LogicSystem import BaseService, LogicSystem
+from function.TaskHandle import TaskHandle
+from function.TaskSystem import TaskSystem
 
 from simulate.arm_simulate.arm_actor import JOINT_LIMIT_RAD, ArmActor
 from simulate.arm_simulate.motion.ik import dls_ik, mujoco_forward
@@ -34,9 +35,6 @@ class ArmSimulateManager(BaseService):
     def __init__(self) -> None:
         self._actor: Optional[ArmActor] = None
         self._running: bool = False
-        self._task_stop_event: threading.Event = threading.Event()
-        self._traj_thread: Optional[threading.Thread] = None
-        self._traj_cancel: Optional[threading.Event] = None
 
     def init(self, *args: Any, **kwargs: Any) -> None:
         self.start()
@@ -47,7 +45,6 @@ class ArmSimulateManager(BaseService):
     def start(self) -> None:
         if self._running:
             return
-        self._task_stop_event.clear()
         self.actor
         self._running = True
 
@@ -55,12 +52,7 @@ class ArmSimulateManager(BaseService):
         if not self._running:
             return
         self._running = False
-        self._task_stop_event.set()
-        if self._traj_cancel is not None:
-            self._traj_cancel.set()
-        if self._traj_thread is not None:
-            self._traj_thread.join(timeout=1.0)
-            self._traj_thread = None
+        self.cancel_trajectory()
         self.actor.reset()
         print("[ArmSimulate] 已停止")
 
@@ -136,27 +128,40 @@ class ArmSimulateManager(BaseService):
     ) -> float:
         DELTA = np.abs(q_goal - q_start)
         DURATION = min(6.0, max(0.8, float(DELTA.max()) / math.radians(60)))
-        self._traj_cancel = threading.Event()
-        CANCEL = self._traj_cancel
 
-        def run():
+        STOP_EVENT = threading.Event()
+
+        def run() -> None:
             try:
                 STEPS = max(1, int(DURATION * 30))#30HZ，乘积得出一共要进行几次运算
                 for i in range(1, STEPS + 1):
-                    if CANCEL.is_set() or self._task_stop_event.is_set():
+                    if STOP_EVENT.is_set():
                         return
                     t = i / STEPS
                     s = t * t * (3 - 2 * t)  # smoothstep，起止无冲击
                     q = q_start + (q_goal - q_start) * s#插值！！
                     actor.set_angles(*[math.degrees(v) for v in q], _from_ik=True)
-                    time.sleep(DURATION / STEPS)
+                    if STOP_EVENT.wait(DURATION / STEPS):
+                        return
             finally:
                 if release_on_finish:
                     actor.end_motion()
 
-        self._traj_thread = threading.Thread(target=run, name="arm-traj", daemon=True)
-        self._traj_thread.start()
+        self.cancel_trajectory()
+        HANDLE = TaskHandle("arm-traj", run, STOP_EVENT)
+        TaskSystem.getInstance().submit(HANDLE)
         return DURATION
+
+    def cancel_trajectory(self) -> None:
+        TASK_SYSTEM = TaskSystem.getInstance()
+        try:
+            TASK = TASK_SYSTEM.get_task_by_name("arm-traj")
+        except KeyError:
+            return
+        TASK_ID = TASK.task_id
+        if TASK_ID is not None:
+            TASK_SYSTEM.cancel(TASK_ID)
+            TASK.join(timeout_s=1.0)#确保退出防止出现新的任务
 
     def solve_along_line(
         self,
