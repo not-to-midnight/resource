@@ -612,6 +612,17 @@ input { font: inherit; }
   cursor: inherit;
 }
 
+/* 按住 Ctrl 时提示文字里的网址可跳转 */
+.ctrl-down .el .body { cursor: pointer; }
+
+/* 文字里可跳转的网址：蓝色下划线 */
+.el .body .text-link {
+  color: #1a66d6;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.ctrl-down .el .body .text-link { cursor: pointer; }
+
 .el[data-editing="true"] { cursor: text; }
 .el[data-editing="true"] .body { cursor: text; user-select: text; -webkit-user-select: text; }
 

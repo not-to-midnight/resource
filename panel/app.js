@@ -311,6 +311,8 @@
   function persist() {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(function () {
+      /* 已按画板分文件存到 panel/data 时，不再占用浏览器本地存储（有 5MB 上限） */
+      if (serverSync.ready && !serverSync.dead) return;
       try {
         localStorage.setItem(KEY, JSON.stringify({ boards: boardsForStore(), trashed: storeBoards(state.trashed), folders: state.folders || [], activeBoardId: state.activeBoardId, memos: state.memos }));
       } catch (e) {
@@ -414,14 +416,17 @@
         }))
       ]).then(function () {
         state = normalize(p);
-        try { localStorage.setItem(KEY, JSON.stringify(p)); } catch (e) { /* ignore */ }
+        /* 存档已经在磁盘分文件保存，清掉旧的浏览器缓存副本，释放 5MB 配额 */
+        try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ }
         selection = null;
         editingId = null;
         serverSync.loaded = true;
         serverSync.ready = true;
         renderAll();
         if (typeof renderAssets === 'function') renderAssets();
-        toast('已从 data/workspace.json 载入存档');
+        toast('已从 panel/data 载入存档');
+        /* 首次启动时把旧版单文件存档拆分成 每画板一个文件 */
+        serverFlush();
       });
     }).catch(function () {
       serverSync.ready = true;
@@ -1697,8 +1702,10 @@
       var body = document.createElement('div');
       body.className = 'body';
       body.textContent = el.text;
+      paintBodyLinks(body, el.text);
       body.spellcheck = false;
-      body.setAttribute('contenteditable', 'true');
+      /* plaintext-only：粘贴只取纯文本，避免网址被粘成链接标题 */
+      body.setAttribute('contenteditable', 'plaintext-only');
       body.style.fontSize = el.fontSize + 'px';
       body.style.fontWeight = el.bold ? '700' : '400';
       body.style.fontStyle = el.italic ? 'italic' : 'normal';
@@ -1744,6 +1751,7 @@
           return;
         }
         markDirty();
+        paintBodyLinks(body, el.text);
       });
 
       body.addEventListener('keydown', function (e) {
@@ -3424,6 +3432,54 @@
     sidebar.classList.toggle('open');
   });
 
+  /* 文字里的网址显示为链接样式（蓝色下划线），底层内容仍是纯文本 */
+  function paintBodyLinks(body, text) {
+    var src = String(text == null ? '' : text);
+    if (!/https?:\/\/|www\./i.test(src)) {
+      if (body.textContent !== src) body.textContent = src;
+      return;
+    }
+    var html = src
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/(https?:\/\/[^\s<>"'）)】]+|www\.[^\s<>"'）)】]+)/gi, '<span class="text-link">$1</span>');
+    body.innerHTML = html;
+  }
+
+  /* 文字里的网址：按住 Ctrl 左键点击直接在新标签页打开 */
+  function urlAtPoint(x, y) {
+    var range = null;
+    if (document.caretRangeFromPoint) range = document.caretRangeFromPoint(x, y);
+    else if (document.caretPositionFromPoint) {
+      var pos = document.caretPositionFromPoint(x, y);
+      if (pos) { range = document.createRange(); range.setStart(pos.offsetNode, pos.offset); }
+    }
+    if (!range) return null;
+    var node = range.startContainer;
+    if (node.nodeType !== 3) return null;
+    if (!node.parentElement || !node.parentElement.closest('.el')) return null;
+    var re = /(https?:\/\/[^\s<>"'）)】]+|www\.[^\s<>"'）)】]+)/gi;
+    var m;
+    while ((m = re.exec(node.nodeValue || ''))) {
+      if (range.startOffset >= m.index && range.startOffset <= m.index + m[0].length) {
+        return /^https?:\/\//i.test(m[0]) ? m[0] : 'https://' + m[0];
+      }
+    }
+    return null;
+  }
+
+  stage.addEventListener('pointerdown', function (e) {
+    if (e.button !== 0 || !e.ctrlKey) return;
+    var url = urlAtPoint(e.clientX, e.clientY);
+    if (!url) return;
+    e.preventDefault();
+    e.stopPropagation();
+    window.open(url, '_blank', 'noopener');
+  }, true);
+
+  document.addEventListener('keydown', function (e) { if (e.key === 'Control') stage.classList.add('ctrl-down'); });
+  document.addEventListener('keyup', function (e) { if (e.key === 'Control') stage.classList.remove('ctrl-down'); });
+  window.addEventListener('blur', function () { stage.classList.remove('ctrl-down'); });
+
   /* 图形模式在捕获阶段接管指针：即使起点落在图片/文字等元素上也能直接绘制 */
   stage.addEventListener('pointerdown', function (e) {
     if (!pendingShape || e.button !== 0) return;
@@ -3763,6 +3819,22 @@
     });
   }
 
+  /* 文字框粘贴后兜底：若浏览器粘成了链接，替换成网址纯文本 */
+  document.addEventListener('paste', function () {
+    var body = document.activeElement && document.activeElement.closest
+      ? document.activeElement.closest('.el .body') : null;
+    if (!body) return;
+    setTimeout(function () {
+      var links = body.querySelectorAll('a');
+      if (!links.length) return;
+      Array.prototype.forEach.call(links, function (a) {
+        var url = a.getAttribute('href') || a.textContent || '';
+        a.replaceWith(document.createTextNode(url));
+      });
+      body.dispatchEvent(new Event('input', { bubbles: true }));
+    }, 0);
+  }, true);
+
   /* paste images */
   document.addEventListener('paste', function (e) {
     if (document.activeElement && document.activeElement.isContentEditable) return;
@@ -3937,11 +4009,17 @@
   });
 
   window.addEventListener('beforeunload', function () {
-    try { localStorage.setItem(KEY, JSON.stringify({ boards: boardsForStore(), trashed: storeBoards(state.trashed), folders: state.folders || [], activeBoardId: state.activeBoardId, memos: state.memos })); } catch (e) { /* ignore */ }
-    /* 关闭页面时补一次存档，避免最后 1 秒内的改动丢失 */
+    /* 只有服务不可用时才退回浏览器本地存储 */
+    if (!serverSync.ready || serverSync.dead) {
+      try { localStorage.setItem(KEY, JSON.stringify({ boards: boardsForStore(), trashed: storeBoards(state.trashed), folders: state.folders || [], activeBoardId: state.activeBoardId, memos: state.memos })); } catch (e) { /* ignore */ }
+    }
+    /* 关闭页面时补一次存档，避免最后 1 秒内的改动丢失（sendBeacon 有体积上限，只补小改动） */
     try {
       if (serverSync.ready && !serverSync.dead && navigator.sendBeacon) {
-        navigator.sendBeacon('/api/data', new Blob([JSON.stringify({ payload: serverSnapshot() })], { type: 'application/json' }));
+        var snap = JSON.stringify({ payload: serverSnapshot() });
+        if (snap.length < 60000) {
+          navigator.sendBeacon('/api/data', new Blob([snap], { type: 'application/json' }));
+        }
       }
     } catch (e) { /* ignore */ }
   });
