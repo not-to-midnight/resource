@@ -108,8 +108,6 @@ class ArmActor:
 
     def get_arm_qpos(self) -> list[float]:
         """获取机械臂在仿真中的实际关节位置，输出是每一个关节的角度。"""
-        if self._env is None:
-            return []
         with self._env.sim_lock:
             DATA = self._env.data
             return [float(DATA.qpos[a]) for a in self.arm_qpos_adr]
@@ -133,17 +131,13 @@ class ArmActor:
     def apply_to_sim(self) -> None:
         """把当前关节目标角与夹爪开度写进仿真 ctrl。"""
         env = self._env
-        if env is None:
-            return
         with self._ctrl_lock:
             TARGETS = list(self._targets)
             GRIP = self._gripper
         FINGER = max(0.0, min(FINGER_MAX_TRAVEL_M, (GRIP - FINGER_MIN_GAP_M) / 2.0))
         with env.sim_lock:
-            DATA = env.data
-            if DATA is not None:
-                DATA.ctrl[:6] = TARGETS
-                DATA.ctrl[6:] = FINGER
+            env.data.ctrl[:6] = TARGETS
+            env.data.ctrl[6:] = FINGER
 
     def begin_motion(self) -> bool:
         """申请运动控制权（IK 与手动互斥）。"""

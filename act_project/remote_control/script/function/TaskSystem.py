@@ -57,12 +57,19 @@ class TaskSystem:
             return self._tasks[task_id]
 
     def get_task_by_name(self, name: str) -> TaskHandle:
-        """按名称获取最后提交的任务句柄；不存在抛 KeyError。"""
+        """按名称取最后提交的任务句柄；不存在抛 KeyError。"""
         with self._lock:
             HANDLES = [handle for handle in self._tasks.values() if handle.name == name]
         if not HANDLES:
             raise KeyError(name)
         return HANDLES[-1]
+
+    def is_running(self, name: str) -> bool:
+        """是否有同名任务尚未结束；任务不存在视为未运行。"""
+        try:
+            return not self.get_task_by_name(name).done
+        except KeyError:
+            return False
 
     def get_tasks(self) -> list[TaskHandle]:
         """全部任务句柄快照（含已结束的）。"""
@@ -85,24 +92,27 @@ class TaskSystem:
         handle.start()
         return handle
 
-    def cancel(self, task_id: int) -> bool:
-        """移除并请求取消指定任务。任务不存在返回 False。"""
-        with self._lock:
-            HANDLE = self._tasks.pop(task_id, None)
-        if HANDLE is None:
+    def stop_task(self, name: str, timeout_s: Optional[float] = None) -> bool:
+        """按名字取消并等待任务退出；任务不存在返回 False。"""
+        try:
+            HANDLE = self.get_task_by_name(name)
+        except KeyError:
             return False
+        with self._lock:
+            self._tasks.pop(HANDLE.task_id, None)# 摘除登记，避免再次被查到
         HANDLE.request_cancel()
+        HANDLE.join(timeout_s=timeout_s)
         return True
 
     def cancel_all(self) -> int:
-        """请求取消全部未结束任务，返回成功取消的任务数。"""
+        """取消全部未结束任务，返回被取消的任务数。"""
         with self._lock:
-            TASK_IDS = [
-                handle.task_id
-                for handle in self._tasks.values()
-                if not handle.done and handle.task_id is not None
-            ]
-        return sum(1 for TASK_ID in TASK_IDS if self.cancel(TASK_ID))
+            HANDLES = [HANDLE for HANDLE in self._tasks.values() if not HANDLE.done]
+            for HANDLE in HANDLES:
+                self._tasks.pop(HANDLE.task_id, None)
+        for HANDLE in HANDLES:
+            HANDLE.request_cancel()
+        return len(HANDLES)
 
     def join(self, task_id: int, timeout_s: Optional[float] = None) -> bool:
         """等待指定任务线程退出。返回 True=已退出，False=超时或不存在。"""

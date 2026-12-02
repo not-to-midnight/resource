@@ -3,7 +3,7 @@
 职责：按 cube 当前位姿生成 tcp 抓取位姿，驱动机械臂走完
 hover → descend → close → lift 四段流水线，并对外提供单次抓取与循环抓取接口。
 IK、轨迹插值仍由 ArmSimulateManager 执行；方块位姿来自 CubeSimulateManager，
-采样记录交给 MonitorSimulateManager。夹取参数与位姿状态都在 GraspActor 里。
+采样记录交给 MonitorSimulateManager。夹取参数与位姿状态由本类持有。
 """
 
 import math
@@ -23,9 +23,14 @@ from function.TaskHandle import TaskHandle
 from function.TaskSystem import TaskSystem
 
 from simulate.arm_simulate.arm_manager import ArmSimulateManager
-from simulate.config import IK_INITIAL_GRIPPER_MM
+from simulate.config import (
+    IK_APPROACH_OPEN_MM,
+    IK_GRASP_LIFT_M,
+    IK_GRASP_TCP_BELOW_M,
+    IK_INITIAL_GRIPPER_MM,
+    IK_PREGRASP_HOVER_M,
+)
 from simulate.cube_simulate.cube_simulate_manager import CubeSimulateManager
-from simulate.grasp_simulate.grasp_actor import GraspActor
 from simulate.monitor_simulate.monitor_simulate_manager import MonitorSimulateManager
 
 GRASP_STAGES: tuple[str, ...] = ("hover", "descend", "close", "lift")
@@ -35,8 +40,7 @@ class GraspSimulateManager(BaseService):
     """抓取流水线与循环抓取调度（由 LogicSystem 驱动生命周期）。"""
 
     # ---------- 生命周期 ----------
-    def __init__(self, actor: Optional[GraspActor] = None) -> None:
-        self._actor: GraspActor = actor if actor is not None else GraspActor()
+    def __init__(self) -> None:
         self._running: bool = False
 
     def init(self) -> None:
@@ -53,28 +57,10 @@ class GraspSimulateManager(BaseService):
     def stop(self) -> None:
         self._running = False
         TASK_SYSTEM = TaskSystem.getInstance()
-        TASKS: list[TaskHandle] = []
         for NAME in ("grasp-run", "grasp-loop"):
-            try:
-                TASKS.append(TASK_SYSTEM.get_task_by_name(NAME))
-            except KeyError:
-                pass
-        for TASK in TASKS:
-            TASK_ID = TASK.task_id
-            if TASK_ID is not None:
-                TASK_SYSTEM.cancel(TASK_ID)
-        for TASK in TASKS:
-            TASK.join(timeout_s=1.0)
-
-    # ---------- Set ----------
-    def set_actor(self, actor: GraspActor) -> None:
-        self._actor = actor
+            TASK_SYSTEM.stop_task(NAME, timeout_s=1.0)
 
     # ---------- Get ----------
-    @property
-    def actor(self) -> GraspActor:
-        return self._actor
-
     @property
     def arm(self) -> ArmSimulateManager:
         """机械臂业务管理器：IK 与轨迹的真正执行者。"""
@@ -83,7 +69,6 @@ class GraspSimulateManager(BaseService):
     # ---------- 其他 ----------
     def move_to_cube(self, gripper_mm: Optional[float] = None, record: bool = False) -> dict[str, Any]:
         """按 cube 当前位姿生成抓取位姿，并在后台线程执行四段流水线。"""
-        ACTOR = self.actor
         CUBE_STATE = LogicSystem.getInstance().get(CubeSimulateManager).get_cube_state()
         POS = CUBE_STATE["pos"]  # cube 中心
         YAW = math.radians(CUBE_STATE["yaw_deg"])
@@ -95,9 +80,10 @@ class GraspSimulateManager(BaseService):
                 [0.0, 0.0, 1.0],
             ]
         ) @ np.diag([1.0, -1.0, -1.0])
-        GRASP_POS = [POS[0], POS[1], POS[2] - ACTOR.tcp_below_m]
-        ACTOR.set_grasp_pose(GRASP_POS, GRASP_ROT)
-        ACTOR.set_close_mm(gripper_mm if gripper_mm is not None else IK_INITIAL_GRIPPER_MM)
+        GRASP_POS = [POS[0], POS[1], POS[2] - IK_GRASP_TCP_BELOW_M]
+        CLOSE_MM = gripper_mm if gripper_mm is not None else IK_INITIAL_GRIPPER_MM
+        HOVER_POS = [GRASP_POS[0], GRASP_POS[1], GRASP_POS[2] + IK_PREGRASP_HOVER_M]
+        LIFT_POS = [GRASP_POS[0], GRASP_POS[1], GRASP_POS[2] + IK_GRASP_LIFT_M]
 
         RESULT: dict[str, Any] = {"ok": True, "stages": list(GRASP_STAGES)}
         # 先验证抓取位姿可达，避免线程启动后才发现不可达（悬停位姿由它向上连续解出）
@@ -108,7 +94,7 @@ class GraspSimulateManager(BaseService):
         STOP_EVENT = threading.Event()
 
         def run() -> None:
-            self._grasp_run(STOP_EVENT, record, RESULT)
+            self._grasp_run(STOP_EVENT, record, RESULT, GRASP_POS, GRASP_ROT, HOVER_POS, LIFT_POS, CLOSE_MM)
 
         HANDLE = TaskHandle("grasp-run", run, STOP_EVENT)
         TaskSystem.getInstance().submit(HANDLE)
@@ -119,6 +105,11 @@ class GraspSimulateManager(BaseService):
         stop_event: threading.Event,
         record: bool,
         result: dict[str, Any],
+        grasp_pos: list[float],
+        grasp_rot: np.ndarray,
+        hover_pos: list[float],
+        lift_pos: list[float],
+        close_mm: float,
     ) -> None:
         """四段抓取流水线的后台实现；共用一次 begin/end_motion。"""
         ARM = self.arm
@@ -126,11 +117,6 @@ class GraspSimulateManager(BaseService):
         if not ARM_ACTOR.begin_motion():
             result.update(ok=False, reason="已有运动在执行")
             return
-
-        GRASP_POS = self.actor.grasp_pos
-        GRASP_ROT = self.actor.grasp_rot
-        HOVER_POS = self.actor.get_hover_pos()
-        LIFT_POS = self.actor.get_lift_pos()
 
         MONITOR: Optional[MonitorSimulateManager] = None
         RECORD_ID: Optional[str] = None
@@ -146,19 +132,19 @@ class GraspSimulateManager(BaseService):
         try:
             # 先解抓取位姿（多起点保证可达），再由它向上连续解出悬停位姿：
             # 两段处在同一构型分支上，下降才不会中途翻肘横向扫过去撞跑方块
-            SOLVE_GRASP = ARM.solve_to_pose(ARM_ACTOR, GRASP_POS, GRASP_ROT, gripper_mm=None)
+            SOLVE_GRASP = ARM.solve_to_pose(ARM_ACTOR, grasp_pos, grasp_rot, gripper_mm=None)
             if not SOLVE_GRASP.get("ok"):
                 result.update(ok=False, stage="descend", reason=SOLVE_GRASP.get("reason", "IK 失败"))
                 return
             Q_GRASP = SOLVE_GRASP["_q_goal"].copy()
-            SOLVE_HOVER = ARM.solve_along_line(ARM_ACTOR, Q_GRASP, GRASP_POS, HOVER_POS, GRASP_ROT)
+            SOLVE_HOVER = ARM.solve_along_line(ARM_ACTOR, Q_GRASP, grasp_pos, hover_pos, grasp_rot)
             if not SOLVE_HOVER.get("ok"):
                 result.update(ok=False, stage="hover", reason=SOLVE_HOVER.get("reason", "IK 失败"))
                 return
             Q_HOVER = SOLVE_HOVER["_q_goal"].copy()
 
             # -------- stage 1: hover（张开夹爪移动到 cube 正上方） --------
-            ARM_ACTOR.set_gripper_mm(self.actor.approach_open_mm)
+            ARM_ACTOR.set_gripper_mm(IK_APPROACH_OPEN_MM)
             Q_NOW = np.array(ARM_ACTOR.get_arm_qpos(), dtype=float)
             DUR = ARM.start_trajectory(ARM_ACTOR, Q_NOW, Q_HOVER, release_on_finish=False)
             if stop_event.wait(DUR + 0.2):
@@ -171,12 +157,12 @@ class GraspSimulateManager(BaseService):
                 return
 
             # -------- stage 3: close（两指夹紧，靠摩擦真实抓取） --------
-            ARM_ACTOR.set_gripper_mm(self.actor.close_mm)
+            ARM_ACTOR.set_gripper_mm(close_mm)
             if stop_event.wait(0.4):
                 return
 
             # -------- stage 4: lift（抬升；IK 失败则复用已验证可达的 hover 解） --------
-            SOLVE_LIFT = ARM.solve_along_line(ARM_ACTOR, Q_GRASP, GRASP_POS, LIFT_POS, GRASP_ROT)
+            SOLVE_LIFT = ARM.solve_along_line(ARM_ACTOR, Q_GRASP, grasp_pos, lift_pos, grasp_rot)
             Q_LIFT = SOLVE_LIFT["_q_goal"].copy() if SOLVE_LIFT.get("ok") else Q_HOVER
             Q_NOW = np.array(ARM_ACTOR.get_arm_qpos(), dtype=float)
             DUR = ARM.start_trajectory(ARM_ACTOR, Q_NOW, Q_LIFT, release_on_finish=False)
@@ -184,7 +170,7 @@ class GraspSimulateManager(BaseService):
                 return
 
             result["ok"] = True
-            result["final_pos"] = LIFT_POS
+            result["final_pos"] = lift_pos
         except Exception as e:
             result.update(ok=False, reason=str(e))
         finally:
@@ -199,13 +185,8 @@ class GraspSimulateManager(BaseService):
 
     def start_loop(self, count: int = 10, record: bool = False) -> dict[str, Any]:
         """循环 N 次：随机 cube → 抓取；record=True 时每轮都落一条 monitor 记录。"""
-        try:
-            LOOP_TASK = TaskSystem.getInstance().get_task_by_name("grasp-loop")
-        except KeyError:
-            pass
-        else:
-            if not LOOP_TASK.done:
-                return {"ok": False, "reason": "循环已在执行"}
+        if TaskSystem.getInstance().is_running("grasp-loop"):
+            return {"ok": False, "reason": "循环已在执行"}
 
         STOP_EVENT = threading.Event()
 
@@ -217,15 +198,7 @@ class GraspSimulateManager(BaseService):
         return {"ok": True, "count": count, "recording": record}
 
     def stop_loop(self) -> dict[str, Any]:
-        TASK_SYSTEM = TaskSystem.getInstance()
-        try:
-            LOOP_TASK = TASK_SYSTEM.get_task_by_name("grasp-loop")
-        except KeyError:
-            pass
-        else:
-            TASK_ID = LOOP_TASK.task_id
-            if TASK_ID is not None:
-                TASK_SYSTEM.cancel(TASK_ID)
+        TaskSystem.getInstance().stop_task("grasp-loop", timeout_s=1.0)
         return {"ok": True, "loop": False}
 
     def _loop_run(

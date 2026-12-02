@@ -10,7 +10,7 @@ class TaskHandle:
         body: Callable[[], None],
         cancel_event: threading.Event,
     ) -> None:
-        self.task_id: Optional[int] = None
+        self.task_id: int = 0
         self.name: str = name
         self._body: Callable[[], None] = body
         self._cancel_event: threading.Event = cancel_event
@@ -82,8 +82,7 @@ class TaskHandle:
         except Exception as exc:
             self._finish(False, repr(exc))
             return
-        if not self.done:  # 任务体已自行定论（如取消）则不覆盖
-            self._finish(True)
+        self._finish(True)
 
     def _finish(self, ok: bool, error: Optional[str] = None) -> None:
         """定论。这是 done 的唯一合法写入口——写完立即唤醒等待者。"""

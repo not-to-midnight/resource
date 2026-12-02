@@ -62,20 +62,14 @@ class CubeActor:
     @property
     def cube_size_mm(self) -> float:
         """从仿真模型读取方块的实际边长（毫米）。"""
-        env = self._env
-        if env is None or self._geom_id is None or env.model is None:
-            return 0.0
-        with env.sim_lock:
-            return float(env.model.geom_size[self._geom_id, 0] * 2000.0)
+        with self._env.sim_lock:
+            return float(self._env.model.geom_size[self._geom_id, 0] * 2000.0)
 
     def get_cube_pose(self) -> tuple[list[float], list[float]]:
         """返回仿真中方块的真实位姿 (pos[3], rot[4])。"""
-        env = self._env
-        if env is None or self._qpos_adr is None or env.data is None:
-            return [], []
-        with env.sim_lock:
+        with self._env.sim_lock:
             START = self._qpos_adr
-            data = env.data
+            data = self._env.data
             pos = [float(v) for v in data.qpos[START:START + 3]]
             rot = [float(v) for v in data.qpos[START + 3:START + 7]]
             return pos, rot
@@ -87,42 +81,26 @@ class CubeActor:
     def apply_to_sim(self) -> None:
         """把当前 CubeData 写进仿真 freejoint；与上次相同时跳过，避免反复清零速度。"""
         env = self._env
-        if env is None or self._qpos_adr is None or self._dof_adr is None:
-            return
         with env.sim_lock:
             POS = tuple(float(v) for v in self.data.pos)
             ROT = tuple(float(v) for v in self.data.rot) if self.data.rot is not None else self._last_rot
-            if ROT is None:
-                return
             SIZE = float(self.data.size_mm)
             data = env.data
-            if data is None:
-                return
             if POS != self._last_pos or ROT != self._last_rot:
                 data.qpos[self._qpos_adr:self._qpos_adr + 3] = POS
                 data.qpos[self._qpos_adr + 3:self._qpos_adr + 7] = ROT
                 data.qvel[self._dof_adr:self._dof_adr + 6] = 0
                 self._last_pos, self._last_rot = POS, ROT
-            if SIZE != self._last_size and self._geom_id is not None:
+            if SIZE != self._last_size:
                 env.model.geom_size[self._geom_id, :] = SIZE / 2000.0
                 self._last_size = SIZE
 
     def commit_pose_to_sim(self) -> None:
         """原子提交当前位姿，并同步 MuJoCo 派生状态。"""
         env = self._env
-        if (
-            env is None
-            or self._qpos_adr is None
-            or self._dof_adr is None
-            or env.model is None
-            or env.data is None
-        ):
-            return
         with env.sim_lock:
             POS = tuple(float(v) for v in self.data.pos)
-            ROT = tuple(float(v) for v in self.data.rot) if self.data.rot is not None else None
-            if ROT is None:
-                return
+            ROT = tuple(float(v) for v in self.data.rot)
             data = env.data
             data.qpos[self._qpos_adr:self._qpos_adr + 3] = POS
             data.qpos[self._qpos_adr + 3:self._qpos_adr + 7] = ROT

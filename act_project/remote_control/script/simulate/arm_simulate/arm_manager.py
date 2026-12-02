@@ -153,15 +153,7 @@ class ArmSimulateManager(BaseService):
         return DURATION
 
     def cancel_trajectory(self) -> None:
-        TASK_SYSTEM = TaskSystem.getInstance()
-        try:
-            TASK = TASK_SYSTEM.get_task_by_name("arm-traj")
-        except KeyError:
-            return
-        TASK_ID = TASK.task_id
-        if TASK_ID is not None:
-            TASK_SYSTEM.cancel(TASK_ID)
-            TASK.join(timeout_s=1.0)#确保退出防止出现新的任务
+        TaskSystem.getInstance().stop_task("arm-traj", timeout_s=1.0)#确保退出防止出现新的任务
 
     def solve_along_line(
         self,

@@ -1,29 +1,64 @@
-"""MonitorSimulateManager：保存仿真运动过程及对应的第一人称图像。"""
+"""MonitorSimulateManager：把仿真运动过程直接录成 LeRobotDataset v3。
+
+磁盘上只保留一份数据（ACT 训练可直接读取），回放所需的关节角、夹爪开度、
+方块位姿也都在同一个数据集里：前两者走 observation.state，方块位姿放在
+privileged.* 下（ACT 不读取，仅回放/评估使用）。
+"""
 
 import base64
 import copy
+import io
 import json
+import math
 from pathlib import Path
 import re
 import threading
 import time
 from typing import TYPE_CHECKING, Any, Optional
 
+import numpy as np
+
 from function.LogicSystem import BaseService, LogicSystem
 from function.TaskHandle import TaskHandle
 from function.TaskSystem import TaskSystem
 
 if TYPE_CHECKING:
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
     from simulate.arm_simulate.arm_actor import ArmActor
     from simulate.arm_simulate.arm_manager import ArmSimulateManager
     from simulate.cube_simulate.cube_actor import CubeActor
 
 RECORD_PREFIX = "_IK_motion_"
 _RECORD_NAME = re.compile(rf"^{RECORD_PREFIX}(\d+)$")
+TASK_REPLAY = "monitor-replay"
+TASK_RECORD_PREFIX = "monitor-record-"
+
+# LeRobotDataset v3 相关常量
+LEROBOT_REPO_ID = "local/simulate_ik_motion"
+LEROBOT_ROBOT_TYPE = "mycobot_280_pi"
+LEROBOT_FPS = 30
+LEROBOT_DEFAULT_TASK = "grasp the cube"
+LEROBOT_STATE_KEY = "observation.state"
+LEROBOT_ACTION_KEY = "action"
+LEROBOT_IMAGE_KEY = "observation.images.wrist"
+LEROBOT_STATE_NAMES = [
+    "joint_1",
+    "joint_2",
+    "joint_3",
+    "joint_4",
+    "joint_5",
+    "joint_6",
+    "gripper",
+]
+# 仿真特权信息：不参与 ACT 输入（不以 observation./action 开头），只用于回放
+LEROBOT_CUBE_POS_KEY = "privileged.cube_pos"
+LEROBOT_CUBE_ROT_KEY = "privileged.cube_rot"
+LEROBOT_RECORD_INDEX = "simulate_records.json"
 
 
 class MonitorSimulateManager(BaseService):
-    """线程安全的磁盘记录器；每条记录可直接交给 ArmManager 回放。"""
+    """线程安全的录制器；每条记录就是 LeRobotDataset 里的一个 episode。"""
 
     # ---------- 生命周期 ----------
     def __init__(self) -> None:
@@ -31,103 +66,103 @@ class MonitorSimulateManager(BaseService):
         self._lock: threading.Lock = threading.Lock()
         self._storage_dir: Path = Path(__file__).resolve().parent / "records"
         self._next_index: int = 1
+        self._lerobot_lock: threading.Lock = threading.Lock()
 
     def init(self, *args: Any, **kwargs: Any) -> None:
-        """创建存储目录，并把上次运行保存的记录重新加载到内存。"""
+        """创建存储目录，并从数据集 meta 里恢复记录索引。"""
         self._storage_dir.mkdir(parents=True, exist_ok=True)
         with self._lock:
             self._records.clear()
             self._next_index = 1
-            for record_dir in self._storage_dir.iterdir():
-                match = _RECORD_NAME.match(record_dir.name)
-                if match:
-                    self._next_index = max(self._next_index, int(match.group(1)) + 1)
-                record_path = record_dir / "record.json"
-                if not record_path.is_file():
-                    continue
-                try:
-                    record = json.loads(record_path.read_text(encoding="utf-8"))
-                except Exception as e:
-                    print(f"[MonitorSimulate] 跳过损坏的 {record_dir.name}: {e}")
-                    continue
-                for frame in record["frames"]:
-                    image_path = record_dir / frame["wrist_jpeg"]
-                    try:
-                        frame["wrist_jpeg"] = image_path.read_bytes()
-                    except FileNotFoundError:
-                        frame["wrist_jpeg"] = b""  # 丢帧图也不让 init 整个挂掉
-                self._records[record["id"]] = record
+            INDEX_PATH = self._index_path
+            if not INDEX_PATH.is_file():
+                return
+            try:
+                INDEX = json.loads(INDEX_PATH.read_text(encoding="utf-8"))
+            except Exception as e:
+                print(f"[MonitorSimulate] 记录索引损坏，忽略: {e}")
+                return
+            for RECORD_ID, ENTRY in INDEX.items():
+                RECORD = dict(ENTRY)
+                RECORD["id"] = RECORD_ID
+                RECORD["frames"] = []# 帧不常驻内存，按需从数据集读
+                self._records[RECORD_ID] = RECORD
+                MATCH = _RECORD_NAME.match(RECORD_ID)
+                if MATCH:
+                    self._next_index = max(self._next_index, int(MATCH.group(1)) + 1)
 
     def unload(self) -> None:
-        # 先停止采样与回放任务，再清空内存索引；磁盘记录保留，下次 init 自动恢复。
-        TASK_SYSTEM = TaskSystem.getInstance()
-        try:
-            REPLAY_TASK = TASK_SYSTEM.get_task_by_name("monitor-replay")
-        except KeyError:
-            pass
-        else:
-            TASK_ID = REPLAY_TASK.task_id
-            if TASK_ID is not None:
-                TASK_SYSTEM.cancel(TASK_ID)
-                REPLAY_TASK.join(timeout_s=2.0)
+        # 记录已实时落成 episode，这里只需停掉采样与回放任务。
+        TaskSystem.getInstance().stop_task(TASK_REPLAY, timeout_s=2.0)
         RECORD_IDS = [
-            TASK.name.removeprefix("monitor-record-")
-            for TASK in TASK_SYSTEM.get_tasks()
-            if not TASK.done and TASK.name.startswith("monitor-record-")
+            TASK.name.removeprefix(TASK_RECORD_PREFIX)
+            for TASK in TaskSystem.getInstance().get_tasks()
+            if not TASK.done and TASK.name.startswith(TASK_RECORD_PREFIX)
         ]
         for RECORD_ID in RECORD_IDS:
             self.stop_recording(RECORD_ID, "stopped", {"reason": "monitor unload"})
         with self._lock:
             self._records.clear()
 
-    # ---------- Set ----------
-    # 无简单 setter；录制相关操作归入「其他」。
-
     # ---------- Get ----------
-    def get_record(self, record_id: str) -> dict[str, Any]:
-        """返回含 JPEG 字节的快照，可直接用于 replay。"""
+    @property
+    def lerobot_root(self) -> Path:
+        """LeRobotDataset 的本地根目录。"""
+        return self._storage_dir / "lerobot"
+
+    @property
+    def _index_path(self) -> Path:
+        """记录索引文件（只存元信息，帧数据在 parquet 里）。"""
+        return self.lerobot_root / "meta" / LEROBOT_RECORD_INDEX
+
+    def get_record(self, record_id: str, with_images: bool = True) -> dict[str, Any]:
+        """返回回放/导出用的记录快照；帧按需从数据集还原。"""
         with self._lock:
-            return copy.deepcopy(self._records[record_id])
+            if record_id not in self._records:
+                raise KeyError(record_id)
+            RECORD = copy.deepcopy(self._records[record_id])
+            EPISODE_INDEX = RECORD.get("episode_index")
+        if RECORD.get("frames"):
+            if not with_images:
+                for FRAME in RECORD["frames"]:
+                    FRAME.pop("wrist_jpeg", None)
+            return RECORD
+        RECORD["frames"] = self._load_frames(EPISODE_INDEX, with_images)
+        return RECORD
 
     def list_records(self) -> list[dict]:
         with self._lock:
             return [
                 {
                     "id": record_id,
-                    "created_at": record["created_at"],
-                    "status": record["status"],
-                    "frame_count": len(record["frames"]),
-                    "result": record.get("result", {}),
+                    "created_at": record.get("created_at"),
+                    "status": record.get("status"),
+                    "frame_count": record.get("frame_count", len(record.get("frames") or [])),
+                    "result": copy.deepcopy(record.get("result", {})),
                 }
                 for record_id, record in self._records.items()
             ]
 
     def export_record(self, record_id: str) -> dict[str, Any]:
         """返回可直接 JSON 序列化的导出快照（图像已 base64）。"""
-        record = self.get_record(record_id)
-        if record is None:
-            raise KeyError(record_id)
-        payload = copy.deepcopy(record)
-        for frame in payload["frames"]:
-            jpg = frame.get("wrist_jpeg", b"")
-            if isinstance(jpg, bytes):
-                frame["wrist_jpeg"] = base64.b64encode(jpg).decode("ascii")
-        return payload
+        RECORD = self.get_record(record_id, with_images=True)
+        for FRAME in RECORD["frames"]:
+            IMAGE = FRAME.get("wrist_jpeg", b"")
+            if isinstance(IMAGE, bytes):
+                FRAME["wrist_jpeg"] = base64.b64encode(IMAGE).decode("ascii")
+        return RECORD
 
     # ---------- 其他 ----------
+    # ---- 回放 ----
     def replay_record(self, record_id: str) -> dict[str, Any]:
         """按记录帧回放机械臂与方块状态。"""
         from simulate.arm_simulate.arm_manager import ArmSimulateManager
 
+        TASK_SYSTEM = TaskSystem.getInstance()
+        if TASK_SYSTEM.is_running(TASK_REPLAY):
+            return {"ok": False, "reason": "已有记录正在回放"}
         try:
-            REPLAY_TASK = TaskSystem.getInstance().get_task_by_name("monitor-replay")
-        except KeyError:
-            pass
-        else:
-            if not REPLAY_TASK.done:
-                return {"ok": False, "reason": "已有记录正在回放"}
-        try:
-            RECORD = self.get_record(record_id)
+            RECORD = self.get_record(record_id, with_images=False)
         except KeyError:
             return {"ok": False, "reason": f"记录 {record_id} 不存在"}
         FRAMES = RECORD.get("frames") or []
@@ -143,8 +178,8 @@ class MonitorSimulateManager(BaseService):
         def run() -> None:
             self._replay_frames(STOP_EVENT, FRAMES, ARM_MANAGER)
 
-        HANDLE = TaskHandle("monitor-replay", run, STOP_EVENT)
-        TaskSystem.getInstance().submit(HANDLE)
+        HANDLE = TaskHandle(TASK_REPLAY, run, STOP_EVENT)
+        TASK_SYSTEM.submit(HANDLE)
         STEPS = len(FRAMES)
         return {"ok": True, "steps": STEPS, "duration_s": round((STEPS - 1) / 30.0, 2)}
 
@@ -161,48 +196,18 @@ class MonitorSimulateManager(BaseService):
             for FRAME in frames:
                 if stop_event.is_set():
                     return
-                ANGLES = FRAME.get("angles_deg") or []
-                if len(ANGLES) == 6:
-                    arm_manager.set_motion_angles(*ANGLES)
-                arm_manager.set_gripper(float(FRAME.get("gripper_mm", 0.0)))
-                CUBE_POS = FRAME.get("cube_pos")
-                if CUBE_POS:
-                    CUBE_ROT = FRAME.get("cube_rot")
-                    CUBE_MANAGER.set_cube_pose(
-                        list(CUBE_POS),
-                        list(CUBE_ROT) if CUBE_ROT else None,
-                    )
+                arm_manager.set_motion_angles(*FRAME["angles_deg"])
+                arm_manager.set_gripper(float(FRAME["gripper_mm"]))
+                CUBE_MANAGER.set_cube_pose(
+                    list(FRAME["cube_pos"]),
+                    list(FRAME["cube_rot"]),
+                )
                 if stop_event.wait(1.0 / 30.0):
                     return
         finally:
             arm_manager.end_motion()
 
-    def _write_record(self, record: dict) -> None:
-        """调用方需持有锁；JSON 只存图像相对路径，JPEG 单独保存。"""
-        record_dir = self._storage_dir / record["id"]
-        (record_dir / "frames").mkdir(parents=True, exist_ok=True)
-        payload = copy.deepcopy({k: v for k, v in record.items() if k != "frames"})
-        payload["frames"] = []
-        for index, frame in enumerate(record["frames"]):#每次记录时候全量写入
-            jpg_bytes = frame.get("wrist_jpeg")
-            item = copy.deepcopy({k: v for k, v in frame.items() if k != "wrist_jpeg"})
-            item["wrist_jpeg"] = f"frames/{index:06d}.jpg"
-            payload["frames"].append(item)
-            # 同时把 JPEG 字节落盘（import_record 合成的、start_record+record_frame
-            # 逐帧追加的都需要这一步，后者只是刚好 record_frame 已经写过同样文件）
-            jpg_path = record_dir / item["wrist_jpeg"]
-            if isinstance(jpg_bytes, bytes) and jpg_bytes:
-                jpg_path.write_bytes(jpg_bytes)
-            elif not jpg_path.is_file():
-                jpg_path.write_bytes(b"")  # 占位：没有图像就空文件
-
-        record_path = record_dir / "record.json"
-        temp_path = record_dir / "record.json.tmp"
-        temp_path.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        temp_path.replace(record_path)
-
+    # ---- 录制会话 ----
     def start_recording(
         self,
         metadata: dict[str, Any],
@@ -217,30 +222,9 @@ class MonitorSimulateManager(BaseService):
         def run() -> None:
             self._record_loop(STOP_EVENT, RECORD_ID, arm_actor, cube_actor)
 
-        HANDLE = TaskHandle(f"monitor-record-{RECORD_ID}", run, STOP_EVENT)
+        HANDLE = TaskHandle(f"{TASK_RECORD_PREFIX}{RECORD_ID}", run, STOP_EVENT)
         TaskSystem.getInstance().submit(HANDLE)
         return RECORD_ID
-
-    def stop_recording(
-        self,
-        record_id: Optional[str],
-        status: str,
-        result: Optional[dict[str, Any]] = None,
-    ) -> None:
-        """停止指定采样线程，等待最后一帧完成后写入记录结果。"""
-        if record_id is None:
-            return
-        TASK_SYSTEM = TaskSystem.getInstance()
-        try:
-            RECORD_TASK = TASK_SYSTEM.get_task_by_name(f"monitor-record-{record_id}")
-        except KeyError:
-            pass
-        else:
-            TASK_ID = RECORD_TASK.task_id
-            if TASK_ID is not None:
-                TASK_SYSTEM.cancel(TASK_ID)
-                RECORD_TASK.join(timeout_s=1.0)
-        self.finish_record(record_id, status, result)
 
     def _record_loop(
         self,
@@ -254,7 +238,6 @@ class MonitorSimulateManager(BaseService):
             ARM_STATE = arm_actor.get_state()
             CUBE_POS, CUBE_ROT = cube_actor.get_cube_pose()
             FRAME = {
-                "t": round(time.time(), 4),
                 "angles_deg": ARM_STATE["angles_deg"],
                 "gripper_mm": ARM_STATE["gripper_mm"],
                 "cube_pos": CUBE_POS,
@@ -264,67 +247,265 @@ class MonitorSimulateManager(BaseService):
             if stop_event.wait(1.0 / 30.0):
                 return
 
+    def stop_recording(
+        self,
+        record_id: Optional[str],
+        status: str,
+        result: Optional[dict[str, Any]] = None,
+    ) -> None:
+        """停止指定采样线程，等待最后一帧完成后落成 episode。"""
+        if record_id is None:
+            return
+        TaskSystem.getInstance().stop_task(f"{TASK_RECORD_PREFIX}{record_id}", timeout_s=1.0)
+        self.finish_record(record_id, status, result)
+
     def start_record(self, metadata: dict[str, Any]) -> str:
         with self._lock:
-            record_id = f"{RECORD_PREFIX}{self._next_index:02d}"
+            RECORD_ID = f"{RECORD_PREFIX}{self._next_index:02d}"
             self._next_index += 1
-            record = {
-                "id": record_id,
+            self._records[RECORD_ID] = {
+                "id": RECORD_ID,
                 "created_at": time.time(),
                 "status": "recording",
                 "metadata": copy.deepcopy(metadata),
-                "frames": [],
+                "frames": [],# 仅在录制期间驻留内存
+                "frame_count": 0,
+                "episode_index": None,
                 "result": {},
             }
-            self._records[record_id] = record
-            self._write_record(record)
-        return record_id
+        self._persist_index()
+        return RECORD_ID
 
-    def record_frame(self, record_id: str, frame: dict, wrist_jpeg: bytes) -> None:
-        item = copy.deepcopy(frame)
-        item["wrist_jpeg"] = bytes(wrist_jpeg)
+    def record_frame(self, record_id: str, frame: dict[str, Any], wrist_jpeg: bytes) -> None:
+        """只追加到内存；落盘统一在 finish_record 里完成，避免拖慢 30Hz 采样。"""
+        FRAME_ITEM = copy.deepcopy(frame)
+        FRAME_ITEM["wrist_jpeg"] = bytes(wrist_jpeg)
         with self._lock:
-            record = self._records[record_id]
-            image_path = (
-                self._storage_dir / record_id / "frames"
-                / f"{len(record['frames']):06d}.jpg"
-            )
-            image_path.write_bytes(item["wrist_jpeg"])
-            record["frames"].append(item)
-            self._write_record(record)
+            self._records[record_id]["frames"].append(FRAME_ITEM)
 
     def finish_record(self, record_id: str, status: str, result: Optional[dict[str, Any]] = None) -> None:
         with self._lock:
-            record = self._records[record_id]
-            record["status"] = status
-            record["finished_at"] = time.time()
-            record["result"] = copy.deepcopy(result or {})
-            self._write_record(record)
+            RECORD = self._records.get(record_id)
+            if RECORD is None:
+                return
+            RECORD["status"] = status
+            RECORD["finished_at"] = time.time()
+            RECORD["result"] = copy.deepcopy(result or {})
+            FRAMES = list(RECORD.get("frames") or [])
+            SNAPSHOT = copy.deepcopy(RECORD)# 出锁后再转数据集，不阻塞录制线程
 
-    def import_record(self, record_dict: dict) -> str:
-        """接收含 JPEG 字节的完整记录字典，分配新序号落盘。
+        EPISODE_INDEX: Optional[int] = None
+        if FRAMES:
+            try:
+                EPISODE_INDEX = self._write_lerobot_episode(SNAPSHOT)
+            except Exception as e:
+                print(f"[MonitorSimulate] 记录 {record_id} 写入数据集失败: {e}")
+
+        with self._lock:
+            RECORD = self._records[record_id]
+            RECORD["frame_count"] = len(FRAMES)
+            RECORD["episode_index"] = EPISODE_INDEX
+            if EPISODE_INDEX is not None:
+                RECORD["frames"] = []# 已落盘，释放内存
+        self._persist_index()
+
+    def import_record(self, record_dict: dict[str, Any]) -> str:
+        """接收含图像字节的完整记录字典，转成数据集里的一个 episode。
 
         record_dict 的 frames[].wrist_jpeg 接受三种形式：
           - bytes：内部调用方
           - Base64 字符串：从网页上传
           - 缺失：当作无图像帧
         """
+        RECORD_ID = self.start_record(record_dict.get("metadata", {}))
+        for FRAME in record_dict.get("frames", []):
+            RAW = FRAME.get("wrist_jpeg")
+            if isinstance(RAW, str):
+                IMAGE = base64.b64decode(RAW)
+            elif isinstance(RAW, bytes):
+                IMAGE = RAW
+            else:
+                IMAGE = b""
+            self.record_frame(RECORD_ID, FRAME, IMAGE)
+        self.finish_record(
+            RECORD_ID,
+            record_dict.get("status", "completed"),
+            record_dict.get("result", {}),
+        )
+        return RECORD_ID
+
+    def _persist_index(self) -> None:
+        """把记录索引写进数据集 meta，帧数据本身只存在 parquet 里。"""
         with self._lock:
-            record_id = f"{RECORD_PREFIX}{self._next_index:02d}"
-            self._next_index += 1
-            record = copy.deepcopy(record_dict)
-            record["id"] = record_id
-            record.setdefault("created_at", time.time())
-            record.setdefault("status", "completed")
-            record.setdefault("metadata", {})
-            record.setdefault("frames", [])
-            record.setdefault("result", {})
-            for frame in record["frames"]:
-                raw = frame.get("wrist_jpeg")
-                if isinstance(raw, str):
-                    frame["wrist_jpeg"] = base64.b64decode(raw)
-                elif not isinstance(raw, bytes):
-                    frame["wrist_jpeg"] = b""
-            self._records[record_id] = record
-            self._write_record(record)
-        return record_id
+            INDEX: dict[str, Any] = {}
+            for RECORD_ID, RECORD in self._records.items():
+                INDEX[RECORD_ID] = {
+                    "created_at": RECORD.get("created_at"),
+                    "finished_at": RECORD.get("finished_at"),
+                    "status": RECORD.get("status"),
+                    "metadata": RECORD.get("metadata", {}),
+                    "result": RECORD.get("result", {}),
+                    "frame_count": RECORD.get("frame_count", len(RECORD.get("frames") or [])),
+                    "episode_index": RECORD.get("episode_index"),
+                }
+            INDEX_PATH = self._index_path
+        if not self.lerobot_root.is_dir():
+            return
+        INDEX_PATH.parent.mkdir(parents=True, exist_ok=True)
+        TEMP_PATH = INDEX_PATH.with_suffix(".json.tmp")
+        TEMP_PATH.write_text(json.dumps(INDEX, ensure_ascii=False, indent=2), encoding="utf-8")
+        TEMP_PATH.replace(INDEX_PATH)
+
+    # ---- 数据集写入 ----
+    def _write_lerobot_episode(self, record: dict[str, Any]) -> Optional[int]:
+        """把一条完整记录转换成一个 LeRobotDataset episode，返回 episode_index。"""
+        from simulate.arm_simulate.arm_actor import GRIPPER_MAX_M
+
+        FRAMES = record["frames"]
+        IMAGES = [self._load_image(FRAME["wrist_jpeg"]) for FRAME in FRAMES]
+        WIDTH, HEIGHT = IMAGES[0].size
+        GRIPPER_MAX_MM = GRIPPER_MAX_M * 1000.0
+
+        with self._lerobot_lock:# 多条记录可能并发收尾，串行写同一个数据集
+            DATASET = self._open_lerobot_dataset(HEIGHT, WIDTH)
+            EPISODE_INDEX = DATASET.meta.total_episodes
+            TASK = self._resolve_task(record)
+            STATES = [self._state_vector(FRAME, GRIPPER_MAX_MM) for FRAME in FRAMES]
+            for INDEX, FRAME in enumerate(FRAMES):
+                ACTION = STATES[INDEX + 1] if INDEX + 1 < len(STATES) else STATES[INDEX]
+                CUBE_POS, CUBE_ROT = self._cube_vectors(FRAME)
+                DATASET.add_frame(
+                    {
+                        LEROBOT_STATE_KEY: STATES[INDEX],
+                        LEROBOT_ACTION_KEY: ACTION,
+                        LEROBOT_IMAGE_KEY: IMAGES[INDEX],
+                        LEROBOT_CUBE_POS_KEY: CUBE_POS,
+                        LEROBOT_CUBE_ROT_KEY: CUBE_ROT,
+                        "task": TASK,
+                    }
+                )
+            DATASET.save_episode()
+            DATASET.finalize()# 关掉 parquet writer，数据集立即可被 LeRobotDataset 加载
+        return EPISODE_INDEX
+
+    def _open_lerobot_dataset(self, height: int, width: int) -> "LeRobotDataset":
+        """已存在则打开继续追加 episode，不存在则按当前图像尺寸新建。"""
+        from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+        ROOT = self.lerobot_root
+        INFO_PATH = ROOT / "meta" / "info.json"
+        if INFO_PATH.is_file():
+            DATASET = LeRobotDataset(repo_id=LEROBOT_REPO_ID, root=ROOT)
+            SHAPE = tuple(DATASET.features.get(LEROBOT_IMAGE_KEY, {}).get("shape", ()))
+            if SHAPE != (height, width, 3):
+                raise ValueError(f"腕部图像尺寸 {height}x{width} 与数据集已有 {SHAPE} 不一致")
+            return DATASET
+        if ROOT.exists():
+            raise RuntimeError(f"{ROOT} 已存在但缺少 meta/info.json，请先清理该目录")
+        return LeRobotDataset.create(
+            repo_id=LEROBOT_REPO_ID,
+            fps=LEROBOT_FPS,
+            features=self._build_lerobot_features(height, width),
+            root=ROOT,
+            robot_type=LEROBOT_ROBOT_TYPE,
+            use_videos=False,
+        )
+
+    @staticmethod
+    def _build_lerobot_features(height: int, width: int) -> dict[str, dict]:
+        """v3 features：图像用 (H, W, 3)，特权信息用非 observation.* 前缀。"""
+        NAMES = list(LEROBOT_STATE_NAMES)
+        return {
+            LEROBOT_STATE_KEY: {"dtype": "float32", "shape": (len(NAMES),), "names": NAMES},
+            LEROBOT_ACTION_KEY: {"dtype": "float32", "shape": (len(NAMES),), "names": NAMES},
+            LEROBOT_IMAGE_KEY: {
+                "dtype": "image",
+                "shape": (height, width, 3),
+                "names": ["height", "width", "channels"],
+            },
+            LEROBOT_CUBE_POS_KEY: {"dtype": "float32", "shape": (3,), "names": ["x", "y", "z"]},
+            LEROBOT_CUBE_ROT_KEY: {"dtype": "float32", "shape": (4,), "names": ["qw", "qx", "qy", "qz"]},
+        }
+
+    @staticmethod
+    def _state_vector(frame: dict[str, Any], gripper_max_mm: float) -> np.ndarray:
+        """角度转弧度，夹爪归一化到 [0,1]（0=闭合，1=最大开口）。"""
+        VALUES = [math.radians(float(ANGLE)) for ANGLE in frame["angles_deg"]]
+        VALUES.append(float(frame["gripper_mm"]) / gripper_max_mm)
+        return np.asarray(VALUES, dtype=np.float32)
+
+    @staticmethod
+    def _cube_vectors(frame: dict[str, Any]) -> tuple[np.ndarray, np.ndarray]:
+        """方块位姿拆成 (3,) 位置 + (4,) 四元数；与 MuJoCo freejoint 一致。"""
+        POSITION = np.asarray(frame["cube_pos"], dtype=np.float32).reshape(3)
+        QUATERNION = np.asarray(frame["cube_rot"], dtype=np.float32).reshape(4)
+        return POSITION, QUATERNION
+
+    @staticmethod
+    def _resolve_task(record: dict[str, Any]) -> str:
+        """任务描述优先取 metadata["task"]，否则用默认抓取指令。"""
+        return record["metadata"].get("task", LEROBOT_DEFAULT_TASK)
+
+    @staticmethod
+    def _load_image(wrist_jpeg: bytes) -> Any:
+        """JPEG 字节转 RGB 图像。"""
+        from PIL import Image
+
+        with Image.open(io.BytesIO(wrist_jpeg)) as IMAGE:
+            return IMAGE.convert("RGB")
+
+    # ---- 数据集读取 ----
+    def _load_frames(self, episode_index: Optional[int], with_images: bool) -> list[dict[str, Any]]:
+        """从数据集还原回放/导出所需的帧结构（弧度→角度，归一化→毫米）。"""
+        if episode_index is None or not self.lerobot_root.is_dir():
+            return []
+        import pandas as pd
+        from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+        from simulate.arm_simulate.arm_actor import GRIPPER_MAX_M
+
+        COLUMNS = [
+            "episode_index",
+            "timestamp",
+            LEROBOT_STATE_KEY,
+            LEROBOT_CUBE_POS_KEY,
+            LEROBOT_CUBE_ROT_KEY,
+        ]
+        if with_images:
+            COLUMNS.append(LEROBOT_IMAGE_KEY)
+
+        with self._lerobot_lock:
+            DATASET = LeRobotDataset(repo_id=LEROBOT_REPO_ID, root=self.lerobot_root)
+            DATA_PATH = self.lerobot_root / DATASET.meta.get_data_file_path(episode_index)
+            DATA = pd.read_parquet(DATA_PATH, columns=COLUMNS)
+        ROWS = DATA[DATA["episode_index"] == episode_index].to_dict("records")
+
+        GRIPPER_MAX_MM = GRIPPER_MAX_M * 1000.0
+        FRAMES: list[dict[str, Any]] = []
+        for ROW in ROWS:
+            STATE = np.asarray(ROW[LEROBOT_STATE_KEY], dtype=float).reshape(-1)
+            FRAME: dict[str, Any] = {
+                "t": round(float(ROW["timestamp"]), 4),
+                "angles_deg": [round(float(np.degrees(v)), 4) for v in STATE[:6]],
+                "gripper_mm": round(float(STATE[6]) * GRIPPER_MAX_MM, 1),
+                "cube_pos": [float(v) for v in np.asarray(ROW[LEROBOT_CUBE_POS_KEY]).reshape(-1)],
+                "cube_rot": [float(v) for v in np.asarray(ROW[LEROBOT_CUBE_ROT_KEY]).reshape(-1)],
+            }
+            if with_images:
+                FRAME["wrist_jpeg"] = self._image_bytes(ROW.get(LEROBOT_IMAGE_KEY))
+            FRAMES.append(FRAME)
+        return FRAMES
+
+    def _image_bytes(self, image: Any) -> bytes:
+        """数据集里的图像列转回原始字节（优先内嵌 bytes，其次按 path 读）。"""
+        if not isinstance(image, dict):
+            return b""
+        RAW = image.get("bytes")
+        if RAW:
+            return bytes(RAW)
+        RELATIVE = image.get("path")
+        if RELATIVE:
+            IMAGE_PATH = self.lerobot_root / str(RELATIVE)
+            if IMAGE_PATH.is_file():
+                return IMAGE_PATH.read_bytes()
+        return b""

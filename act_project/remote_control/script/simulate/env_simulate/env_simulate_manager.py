@@ -66,16 +66,7 @@ class EnvSimulateManager(BaseService):
         if not self._running:
             return
         self._running = False
-        TASK_SYSTEM = TaskSystem.getInstance()
-        try:
-            TASK = TASK_SYSTEM.get_task_by_name("env-render")
-        except KeyError:
-            pass
-        else:
-            TASK_ID = TASK.task_id
-            if TASK_ID is not None:
-                TASK_SYSTEM.cancel(TASK_ID)
-                TASK.join(timeout_s=2.0)
+        TaskSystem.getInstance().stop_task("env-render", timeout_s=2.0)
         print("[EnvSimulate] 已停止")
 
     # ---------- Get ----------
