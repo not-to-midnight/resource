@@ -57,7 +57,7 @@ class GraspSimulateManager(BaseService):
     def stop(self) -> None:
         self._running = False
         TASK_SYSTEM = TaskSystem.getInstance()
-        for NAME in ("grasp-run", "grasp-loop"):
+        for NAME in ("start_ik_simulate-run", "grasp-loop"):
             TASK_SYSTEM.stop_task(NAME, timeout_s=1.0)
 
     # ---------- Get ----------
@@ -96,7 +96,7 @@ class GraspSimulateManager(BaseService):
         def run() -> None:
             self._grasp_run(STOP_EVENT, record, RESULT, GRASP_POS, GRASP_ROT, HOVER_POS, LIFT_POS, CLOSE_MM)
 
-        HANDLE = TaskHandle("grasp-run", run, STOP_EVENT)
+        HANDLE = TaskHandle("start_ik_simulate-run", run, STOP_EVENT)
         TaskSystem.getInstance().submit(HANDLE)
         return RESULT
 

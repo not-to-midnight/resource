@@ -79,6 +79,23 @@ class ArmSimulateManager(BaseService):
         STATE = self.actor.get_state()
         return STATE
 
+    def get_tcp_pose(self) -> dict[str, Any]:
+        """当前 tcp 位姿：pos=[x,y,z] 米，rot=3x3 世界旋转矩阵（正运动学）。"""
+        ACTOR = self.actor
+        MODEL = LogicSystem.getInstance().get(EnvSimulateManager).actor.model
+        SITE_ID = mujoco.mj_name2id(MODEL, mujoco.mjtObj.mjOBJ_SITE, "tcp")
+        if SITE_ID < 0:
+            raise RuntimeError("模型里找不到 tcp site")
+        DATA = mujoco.MjData(MODEL)
+        POS, ROT = mujoco_forward(
+            np.asarray(ACTOR.get_arm_qpos(), dtype=float),
+            MODEL,
+            DATA,
+            ACTOR.arm_qpos_adr,
+            SITE_ID,
+        )
+        return {"pos": [float(v) for v in POS], "rot": ROT}
+
     # ---------- 其他 ----------
     def begin_motion(self) -> bool:
         return self.actor.begin_motion()
@@ -118,6 +135,34 @@ class ArmSimulateManager(BaseService):
         Q_GOAL = RESULT.pop("_q_goal")
         RESULT["duration_s"] = self.start_trajectory(ACTOR, Q_START, Q_GOAL)
         return RESULT
+
+    def move_to_joints(self, angles_deg: Any, release_on_finish: bool = True) -> dict[str, Any]:
+        """关节空间移动：从当前关节角平滑插值到目标角（度），异步执行。
+
+        与 move_to_pose 一致：立即返回 duration_s，运动权由轨迹线程在结束时释放。
+        """
+        ANGLES = list(angles_deg)
+        if len(ANGLES) != 6:
+            raise ValueError(f"需要 6 个关节角，收到 {len(ANGLES)} 个")
+        ACTOR = self.actor
+        if not ACTOR.begin_motion():
+            return {
+                "ok": False,
+                "busy": True,
+                "reason": "已有运动在执行，禁止并发 IK / 手动控制",
+            }
+        Q_START = np.array(ACTOR.get_arm_qpos(), dtype=float)
+        Q_GOAL = np.array([math.radians(v) for v in ANGLES], dtype=float)
+        try:
+            DURATION = self.start_trajectory(ACTOR, Q_START, Q_GOAL, release_on_finish=release_on_finish)
+        except Exception:
+            ACTOR.end_motion()
+            raise
+        return {
+            "ok": True,
+            "q_deg": [round(math.degrees(v), 1) for v in Q_GOAL],
+            "duration_s": DURATION,
+        }
 
     def start_trajectory(
         self,
