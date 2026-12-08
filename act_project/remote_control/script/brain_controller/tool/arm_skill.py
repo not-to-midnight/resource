@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import json
+import re
 import threading
 from typing import TYPE_CHECKING, Any, Optional
 
 from function.LogicSystem import LogicSystem
 from function.TaskSystem import TaskSystem
-
-from brain_controller.tool.scan_skill import EYE_FRAME, VLM_SYSTEM_PROMPT, VLM_USER_PROMPT, _parse_verdict
 
 if TYPE_CHECKING:
     from brain_controller.brain.brainActor import BrainActor
@@ -17,6 +17,18 @@ if TYPE_CHECKING:
 
 MOVE_STEP_M: float = 0.03  # 未指定距离时的默认步长
 IK_TASK_NAME: str = "start_ik_simulate-run"  # 与技能名同名：f"{skill}-run"
+WRIST_FRAME: str = "wrist"
+
+VLM_SYSTEM_PROMPT: str = (
+    "你是机械臂的视觉助手。看腕部相机画面，判断画面里有没有待抓取的方块。"
+    "只做粗定位，不要估算坐标。只输出一个 JSON 对象，不要输出任何其他文字。"
+)
+VLM_USER_PROMPT: str = (
+    '回答格式：{"visible": true/false, "zone": "left|center|right|none"}。'
+    "visible 表示画面里是否出现方块；zone 是方块在画面的水平位置，没有则为 none。"
+)
+ZONES: tuple[str, ...] = ("left", "center", "right", "none")
+JSON_PATTERN: re.Pattern[str] = re.compile(r"\{.*\}", re.DOTALL)
 
 # 世界系方向单位向量：x 向前，y 向左，z 向上
 DIRECTION_VECTORS: dict[str, tuple[float, float, float]] = {
@@ -62,7 +74,7 @@ def start_ik_simulate(
 ) -> dict[str, Any]:
     """先确认腕部画面里有方块，再启动 IK 抓取流水线并等它结束。"""
     ARM = _arm()
-    FRAME = ARM.actor.get_frame(EYE_FRAME)
+    FRAME = ARM.actor.get_frame(WRIST_FRAME)
     if not FRAME:
         return {"ok": False, "reason": "腕部相机没有画面"}
     VERDICT = _parse_verdict(vision.request(VLM_SYSTEM_PROMPT, VLM_USER_PROMPT, images=[FRAME]))
@@ -102,3 +114,22 @@ def _grasp() -> GraspSimulateManager:
     from simulate.grasp_simulate.grasp_simulate_manager import GraspSimulateManager
 
     return LogicSystem.getInstance().get(GraspSimulateManager)
+
+
+def _parse_verdict(reply: Optional[str]) -> Optional[dict[str, Any]]:
+    """解析 VLM 回复；非 JSON、缺字段、字段类型不对都返回 None，绝不抛异常。"""
+    if not reply:
+        return None
+    MATCH = JSON_PATTERN.search(reply)
+    if MATCH is None:
+        return None
+    try:
+        OBJ = json.loads(MATCH.group(0))
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(OBJ, dict) or not isinstance(OBJ.get("visible"), bool):
+        return None
+    ZONE = OBJ.get("zone")
+    if ZONE not in ZONES:
+        ZONE = "none"
+    return {"visible": OBJ["visible"], "zone": ZONE}

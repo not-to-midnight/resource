@@ -8,6 +8,7 @@ import numpy as np
 
 from function.LogicSystem import LogicSystem
 
+from brain_controller.brain.brainControll import BrainController
 from simulate import config
 from simulate.arm_simulate.arm_actor import ArmActor
 from simulate.arm_simulate.arm_manager import ArmSimulateManager
@@ -51,6 +52,18 @@ class StreamHandler(BaseHTTPRequestHandler):
             self._get_camera()
         elif path.endswith("/config"):
             self._get_config()
+        elif path.endswith("/brain/state"):
+            self._brain_state()
+        elif path.endswith("/brain/start"):
+            self._brain_start()
+        elif path.endswith("/brain/stop"):
+            self._brain_stop()
+        elif path.endswith("/brain/reset"):
+            self._brain_reset()
+        elif path.endswith("/brain/skills"):
+            self._brain_skills()
+        elif path.endswith("/brain/skill"):
+            self._brain_skill()
         elif path.endswith("/state"):
             self._get_arm_state()
         elif path.endswith("/reset"):
@@ -83,6 +96,69 @@ class StreamHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(html)))
         self.end_headers()
         self.wfile.write(html)
+
+    def _send_json(self, payload: dict, status: int = 200) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _brain_state(self) -> None:
+        BRAIN = LogicSystem.getInstance().get(BrainController)
+        self._send_json({
+            "ok": True,
+            "state": BRAIN.state_name,
+            "goal": BRAIN.goal,
+            "last_error": BRAIN.last_error,
+            "history": BRAIN.history,
+            "skills": BRAIN.skills,
+            "llm_ready": BRAIN.llm_ready,
+            "use_images": BRAIN.use_images,
+        })
+
+    def _brain_start(self) -> None:
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        goal = query.get("goal", [""])[0].strip()
+        USE_IMAGES = query.get("images", ["1"])[0] not in ("0", "false", "False")
+        if not goal:
+            self._send_json({"ok": False, "reason": "goal 不能为空"}, 400)
+            return
+        try:
+            self._send_json(LogicSystem.getInstance().get(BrainController).start_task(goal, use_images=USE_IMAGES))
+        except RuntimeError as e:
+            self._send_json({"ok": False, "reason": str(e)}, 400)
+
+    def _brain_stop(self) -> None:
+        self._send_json(LogicSystem.getInstance().get(BrainController).stop())
+
+    def _brain_reset(self) -> None:
+        try:
+            self._send_json(LogicSystem.getInstance().get(BrainController).reset())
+        except RuntimeError as e:
+            self._send_json({"ok": False, "reason": str(e)}, 400)
+
+    def _brain_skills(self) -> None:
+        BRAIN = LogicSystem.getInstance().get(BrainController)
+        self._send_json({"ok": True, "skills": BRAIN.skill_specs()})
+
+    def _brain_skill(self) -> None:
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        name = query.get("name", [""])[0].strip()
+        raw = query.get("args", ["{}"])[0]
+        if not name:
+            self._send_json({"ok": False, "reason": "name 不能为空"}, 400)
+            return
+        try:
+            args = json.loads(raw or "{}")
+        except json.JSONDecodeError as e:
+            self._send_json({"ok": False, "reason": f"args 不是合法 JSON: {e}"}, 400)
+            return
+        if not isinstance(args, dict):
+            self._send_json({"ok": False, "reason": "args 必须是 JSON 对象"}, 400)
+            return
+        self._send_json(LogicSystem.getInstance().get(BrainController).run_skill(name, args))
 
     def _stream(self, kind: str = "main") -> None:
         self.send_response(200)

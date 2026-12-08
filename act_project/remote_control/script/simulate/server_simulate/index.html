@@ -9,6 +9,16 @@
     img { border: 1px solid #444; max-width: 100%; }
     .panel { background: #1b1b1b; border: 1px solid #333; border-radius: 8px; padding: 16px; min-width: 240px; }
     .panel.record-panel { width: 340px; min-width: 340px; }
+    .panel.brain-panel { width: 360px; min-width: 360px; }
+    .brain-panel input[type=text] { width: 100%; box-sizing: border-box; background: #262626; color: #eee; border: 1px solid #444; border-radius: 4px; padding: 6px; margin-top: 4px; }
+    .brain-history { margin-top: 10px; max-height: 200px; overflow-y: auto; }
+    .brain-toggle { display: block; margin-top: 8px; font-size: 12px; color: #ccc; }
+    .brain-manual { margin-top: 12px; padding-top: 10px; border-top: 1px solid #333; }
+    .brain-manual select { width: 100%; box-sizing: border-box; background: #262626; color: #eee; border: 1px solid #444; border-radius: 4px; padding: 6px; }
+    .brain-param { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+    .brain-param label { width: 88px; font-size: 12px; color: #bbb; }
+    .brain-param input { flex: 1; width: auto; }
+    #brainskillsresult { margin-top: 8px; word-break: break-all; font-size: 12px; }
     .panels { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
     .panel h3 { margin: 0 0 12px; font-size: 15px; color: #9cdcfe; }
     .row { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid #2a2a2a; font-size: 14px; }
@@ -75,6 +85,23 @@
         <button onclick="startLoop()">开始循环抓取</button>
         <button onclick="stopLoop()">停止循环</button>
         <div id="loopstat" class="muted"></div>
+      </div>
+      <div class="panel brain-panel">
+        <h3>大脑（自然语言指令）</h3>
+        <input id="braingoal" type="text" placeholder="例如：找到方块并抓起来">
+        <label class="brain-toggle"><input type="checkbox" id="brainimages" checked> 附带腕部图片（关闭可省 token）</label>
+        <button onclick="brainStart()">交给大脑</button>
+        <button onclick="brainStop()">停止</button>
+        <button onclick="brainReset()">重置</button>
+        <div id="brainstat" class="muted">状态：-</div>
+        <div id="brainhistory" class="brain-history"></div>
+        <div class="brain-manual">
+          <h3>手动执行技能</h3>
+          <select id="brainskills" onchange="renderSkillParams()"></select>
+          <div id="brainparams"></div>
+          <button onclick="runSkill()">执行</button>
+          <div id="brainskillsresult" class="muted"></div>
+        </div>
       </div>
       <div class="panel record-panel">
         <h3>记录导入 / 复现</h3>
@@ -437,6 +464,123 @@
     function downloadRecord(recordId) {
       window.open(`/records/${encodeURIComponent(recordId)}/export`, '_blank');
     }
+
+    // ---- 大脑：自然语言指令 ----
+    function escapeHtml(text) {
+      return String(text).replace(/[&<>"']/g, c => (
+        {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]
+      ));
+    }
+
+    async function brainStart() {
+      const goal = document.getElementById('braingoal').value.trim();
+      const stat = document.getElementById('brainstat');
+      if (!goal) { stat.textContent = '请先输入指令'; return; }
+      try {
+        const current = await (await fetch('/brain/state')).json();
+        if (current.state === 'SUCCESS' || current.state === 'STOPPED') {
+          await fetch('/brain/reset');
+        }
+        const withImages = document.getElementById('brainimages').checked ? 1 : 0;
+        const data = await (await fetch(`/brain/start?goal=${encodeURIComponent(goal)}&images=${withImages}`)).json();
+        if (!data.ok) stat.textContent = '启动失败：' + (data.reason || '');
+      } catch (e) {
+        stat.textContent = '请求出错';
+      }
+      pollBrain();
+    }
+
+    async function brainStop() {
+      try { await fetch('/brain/stop'); } catch (e) {}
+      pollBrain();
+    }
+
+    async function brainReset() {
+      try {
+        const data = await (await fetch('/brain/reset')).json();
+        if (!data.ok) document.getElementById('brainstat').textContent = '重置失败：' + (data.reason || '');
+      } catch (e) {}
+      pollBrain();
+    }
+
+    async function pollBrain() {
+      try {
+        const data = await (await fetch('/brain/state')).json();
+        if (!data.ok) return;
+        const parts = [
+          `状态：${data.state}`,
+          `LLM：${data.llm_ready ? '已配置' : '未配置'}`,
+          `目标：${data.goal || '-'}`,
+          `图片：${data.use_images ? '开' : '关'}`,
+        ];
+        if (data.last_error) parts.push(`错误：${data.last_error}`);
+        document.getElementById('brainstat').textContent = parts.join('｜');
+        document.getElementById('brainhistory').innerHTML = (data.history || []).map(item => {
+          const name = escapeHtml(item.skill || 'LLM');
+          const detail = item.ok ? '成功' : '失败：' + escapeHtml(item.reason || '');
+          return `<div class="recorditem"><span class="id">${name}</span><span class="meta">${detail}</span></div>`;
+        }).join('');
+      } catch (e) {}
+    }
+
+    // ---- 手动执行技能 ----
+    let BRAIN_SKILLS = [];
+
+    async function loadSkills() {
+      try {
+        const data = await (await fetch('/brain/skills')).json();
+        BRAIN_SKILLS = data.skills || [];
+        const sel = document.getElementById('brainskills');
+        sel.innerHTML = BRAIN_SKILLS
+          .map(s => `<option value="${escapeHtml(s.name)}">${escapeHtml(s.name)}</option>`)
+          .join('');
+        renderSkillParams();
+      } catch (e) {}
+    }
+
+    function renderSkillParams() {
+      const name = document.getElementById('brainskills').value;
+      const spec = BRAIN_SKILLS.find(s => s.name === name);
+      const box = document.getElementById('brainparams');
+      const keys = spec && spec.parameters ? Object.keys(spec.parameters) : [];
+      if (!keys.length) {
+        box.innerHTML = '<div class="muted">无参数</div>';
+        return;
+      }
+      box.innerHTML = keys.map(k =>
+        `<div class="brain-param"><label>${escapeHtml(k)}</label>` +
+        `<input type="text" data-param="${escapeHtml(k)}" placeholder="${escapeHtml(spec.parameters[k])}"></div>`
+      ).join('');
+    }
+
+    function parseParamValue(text) {
+      const raw = text.trim();
+      if (!raw) return undefined;              // 留空 = 不传，用技能默认值
+      try { return JSON.parse(raw); } catch (e) { return text; }
+    }
+
+    async function runSkill() {
+      const name = document.getElementById('brainskills').value;
+      const out = document.getElementById('brainskillsresult');
+      if (!name) { out.textContent = '没有可执行的技能'; return; }
+      const args = {};
+      document.querySelectorAll('#brainparams input[data-param]').forEach(el => {
+        const value = parseParamValue(el.value);
+        if (value !== undefined) args[el.dataset.param] = value;
+      });
+      out.textContent = '执行中...';
+      try {
+        const url = `/brain/skill?name=${encodeURIComponent(name)}&args=${encodeURIComponent(JSON.stringify(args))}`;
+        const data = await (await fetch(url)).json();
+        out.textContent = JSON.stringify(data);
+      } catch (e) {
+        out.textContent = '请求失败';
+      }
+    }
+
+    loadSkills();
+    setInterval(pollBrain, 1500);
+    pollBrain();
 
     loadInitialConfig().catch(() => {
       document.getElementById('ikstat').textContent = '初始配置读取失败';

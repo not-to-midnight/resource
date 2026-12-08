@@ -111,6 +111,7 @@ class LogicSystem:
 
 
 def default_services() -> List[Type[BaseService]]:
+    from brain_controller.brain.brainControll import BrainController
     from simulate.arm_simulate.arm_manager import ArmSimulateManager
     from simulate.cube_simulate.cube_simulate_manager import CubeSimulateManager
     from simulate.env_simulate.env_simulate_manager import EnvSimulateManager
@@ -123,6 +124,7 @@ def default_services() -> List[Type[BaseService]]:
         CubeSimulateManager,
         EnvSimulateManager,
         GraspSimulateManager,
+        BrainController,
         MonitorSimulateManager,
         ServerSimulateManager,
     ]

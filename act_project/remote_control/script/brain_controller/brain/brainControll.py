@@ -8,7 +8,7 @@ LLM 只能从注册表里的技能选，参数按注册表校验；LLM 的任何
       ▲                   │
       │                   ├──失败且未超限──► FAILED_RETRY ──retry──► RUNNING
       └──reset────────────┘                      │
-                                    超限/stop──► STOPPED（终态）
+                                    超限/stop──► STOPPED ──reset──► IDLE
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ TRANSITIONS: dict[BrainState, set[BrainState]] = {
     BrainState.RUNNING: {BrainState.SUCCESS, BrainState.FAILED_RETRY, BrainState.STOPPED},
     BrainState.FAILED_RETRY: {BrainState.RUNNING, BrainState.STOPPED},
     BrainState.SUCCESS: {BrainState.IDLE, BrainState.STOPPED},
-    BrainState.STOPPED: set(),
+    BrainState.STOPPED: {BrainState.IDLE},
 }
 
 
@@ -112,9 +112,20 @@ class BrainController(BaseService):
     def skills(self) -> list[str]:
         return list(self._registry._skills.keys())
 
+    @property
+    def llm_ready(self) -> bool:
+        """LLM 配置是否齐全（给网页提示用）。"""
+        return self._actor.ready
+
+    @property
+    def use_images(self) -> bool:
+        """当前是否允许向 LLM 附带图片。"""
+        return self._actor.use_images
+
     # ---------- 其他 ----------
-    def start_task(self, goal: str) -> dict[str, Any]:
+    def start_task(self, goal: str, use_images: bool = True) -> dict[str, Any]:
         """给大脑一个目标，开始规划。只能从 IDLE 启动，非法状态转移直接抛异常。"""
+        self._actor.set_use_images(use_images)
         with self._lock:
             self._transition(BrainState.RUNNING)
             self._goal = goal
@@ -141,7 +152,7 @@ class BrainController(BaseService):
         return {"ok": True, "state": self.state_name}
 
     def reset(self) -> dict[str, Any]:
-        """回到 IDLE。只能从 SUCCESS 进，非法状态转移直接抛异常。"""
+        """回到 IDLE。SUCCESS / STOPPED 可进；运行中调用直接抛异常。"""
         with self._lock:
             self._transition(BrainState.IDLE)
             self._goal = ""
@@ -149,6 +160,30 @@ class BrainController(BaseService):
             self._last_error = ""
             self._history.clear()
         return {"ok": True, "state": self.state_name}
+
+    def skill_specs(self) -> list[dict[str, Any]]:
+        """给网页手动画技能列表用：名字、描述、参数说明。"""
+        return [
+            {"name": spec.name, "description": spec.description, "parameters": dict(spec.parameters)}
+            for spec in self._registry._skills.values()
+        ]
+
+    def run_skill(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        """网页手动执行一次技能。只允许 IDLE，参数照注册表校验，同步返回结果。"""
+        if self.state is not BrainState.IDLE:
+            return {"ok": False, "reason": f"当前状态 {self.state_name}，只有 IDLE 能手动执行技能"}
+        SPEC = self._registry.get(name)
+        if SPEC is None:
+            return {"ok": False, "reason": f"技能 {name!r} 不在白名单"}
+        ERROR = self._registry.validate_args(SPEC, args)
+        if ERROR is not None:
+            return {"ok": False, "reason": ERROR}
+
+        self._stop_event.clear()  # 上一次 stop 留下的取消标志不能影响手动执行
+        try:
+            return SPEC.handler(**args)
+        except Exception as EXC:
+            return {"ok": False, "reason": repr(EXC)}
 
     # ---------- 内部：状态机 ----------
     def _transition(self, target: BrainState) -> None:
@@ -189,6 +224,7 @@ class BrainController(BaseService):
                 if self._is_stale(version):
                     return
 
+                print(f"[Brain] LLM 选择技能: {SKILL} {ARGS}")
                 RESULT = self._execute_skill(SKILL, ARGS)
                 if RESULT is None:
                     return  # 已被停止
@@ -199,6 +235,7 @@ class BrainController(BaseService):
                     with self._lock:
                         self._history.append({"skill": SKILL, "args": ARGS, "ok": True})
                     self._transition(BrainState.SUCCESS)
+                    return
                 else:
                     with self._lock:
                         self._retry_count += 1

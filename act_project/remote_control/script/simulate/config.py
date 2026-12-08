@@ -66,5 +66,5 @@ IK_GRASP_LIFT_M = 0.08  # 抓取后沿世界 Z 抬升的高度（米）
 
 # 第一人称（腕部）相机：挂在 gripper_base body 上，坐标是夹爪局部系
 # pos = [x, y, z]（米）：x=右、y=上、z=前（指尖方向）
-WRIST_CAM_POS = [0.022, 0.0, 0.003]
-WRIST_CAM_FOVY_DEG = 84.0  # 垂直视场角（度）
+WRIST_CAM_POS = [-0.017, 0.0, 0.009]
+WRIST_CAM_FOVY_DEG = 59.0  # 垂直视场角（度）

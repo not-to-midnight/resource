@@ -83,9 +83,9 @@ def build_default_registry(vision: BrainActor, stop_event: threading.Event) -> S
     ))
     REGISTRY.register(SkillSpec(
         name="scan_for_cube",
-        description="腕部相机逐格扫描工作空间，寻找方块。返回是否找到以及找到时的关节构型。",
+        description="腕部相机逐格扫描工作空间，用几何投影判断方块是否进入视野。返回是否找到以及找到时的关节构型。",
         parameters={},
-        handler=lambda: scan_for_cube(vision, stop_event),
+        handler=lambda **kw: scan_for_cube(stop_event),
         requires_wait=False,
     ))
     return REGISTRY

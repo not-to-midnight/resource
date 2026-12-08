@@ -1,25 +1,23 @@
 """BrainActor：LLM 的薄包装。
 
 只负责"组请求 → 调 API → 返回原始文本"，不知道状态机、不知道技能、不知道仿真。
-配置全部从环境变量读取，不写进代码、不写进 config.py：
-    BRAIN_API_BASE   OpenAI 兼容端点，如 https://api.xxx.com/v1
-    BRAIN_API_KEY    密钥
-    BRAIN_MODEL      模型名
+接入参数统一由 brainConfig 提供。
 """
 
 from __future__ import annotations
 
 import base64
-import os
 from typing import Any, Optional
 
 import requests
+
+from brain_controller.brain.brainConfig import BRAIN_API_BASE, BRAIN_API_KEY, BRAIN_MODEL
 
 
 class BrainActor:
     """OpenAI chat-completions 格式的最小客户端。"""
 
-    TIMEOUT_S: float = 30.0
+    TIMEOUT_S: float = 90.0
     MAX_TOKENS: int = 512
     TEMPERATURE: float = 0.0
 
@@ -30,17 +28,23 @@ class BrainActor:
         self._model: str = ""
         self._session: requests.Session = requests.Session()
         self._vision: bool = True  # 后端是否支持图像输入，被拒绝一次后永久降级
+        self._use_images: bool = True  # 前端可关：关闭后不往请求里塞图片
 
     def init(self) -> None:
-        """从环境变量读配置。缺任意一项即视为未配置，之后 request() 直接拒绝。"""
-        self._base_url = os.environ.get("BRAIN_API_BASE", "").rstrip("/")
-        self._api_key = os.environ.get("BRAIN_API_KEY", "")
-        self._model = os.environ.get("BRAIN_MODEL", "")
+        """从 brainConfig 读配置。缺任意一项即视为未配置，之后 request() 直接拒绝。"""
+        self._base_url = BRAIN_API_BASE.rstrip("/")
+        self._api_key = BRAIN_API_KEY
+        self._model = BRAIN_MODEL
         if not (self._base_url and self._api_key and self._model):
-            print("[BrainActor] 未配置 BRAIN_API_BASE / BRAIN_API_KEY / BRAIN_MODEL，LLM 不可用")
+            print("[BrainActor] brainConfig 缺少 API 配置，LLM 不可用")
 
     def unload(self) -> None:
         self._session.close()
+
+    # ---------- Set ----------
+    def set_use_images(self, enabled: bool) -> None:
+        """总开关：关闭后所有请求都只发文本，用于省 token 的流程测试。"""
+        self._use_images = enabled
 
     # ---------- Get ----------
     @property
@@ -51,6 +55,10 @@ class BrainActor:
     @property
     def model(self) -> str:
         return self._model
+
+    @property
+    def use_images(self) -> bool:
+        return self._use_images
 
     # ---------- 其他 ----------
     def request(
@@ -69,7 +77,7 @@ class BrainActor:
         if not self.ready:
             return None
 
-        USE_IMAGES = bool(images) and self._vision
+        USE_IMAGES = bool(images) and self._vision and self._use_images
         TEXT, ERROR = self._request_once(system_prompt, user_prompt, images if USE_IMAGES else None)
         if TEXT is not None:
             return TEXT
