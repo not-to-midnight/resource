@@ -195,6 +195,7 @@
           directionY: e.directionY === -1 ? -1 : 1,
           bold: !!e.bold,
           italic: !!e.italic,
+          bordered: !!e.bordered,
           align: e.align || 'left'
         };
       }) : [];
@@ -427,6 +428,24 @@
     saveStateEl.textContent = text;
     saveStateEl.className = 'save-state' + (cls ? ' ' + cls : '');
   }
+
+  /* 多标签页保护：另一个标签页保存时给提示，避免两边互相用旧内容覆盖 */
+  var selfTabId = uid();
+  var otherTabWarnAt = 0;
+  var saveChannel = (typeof BroadcastChannel === 'function') ? new BroadcastChannel('panel-archive') : null;
+  function announceSave() {
+    if (!saveChannel) return;
+    try { saveChannel.postMessage({ tab: selfTabId, at: now() }); } catch (e) { /* ignore */ }
+  }
+  if (saveChannel) {
+    saveChannel.onmessage = function (ev) {
+      var d = ev.data || {};
+      if (!d.tab || d.tab === selfTabId) return;
+      if (now() - otherTabWarnAt < 30000) return;
+      otherTabWarnAt = now();
+      toast('另一个标签页也在保存这份存档，可能互相覆盖；建议只保留一个标签页');
+    };
+  }
   function hhmm() {
     var d = new Date(), p = function (n) { return n < 10 ? '0' + n : '' + n; };
     return p(d.getHours()) + ':' + p(d.getMinutes());
@@ -508,6 +527,7 @@
         serverSync.fails = 0;
         setSaveState('已保存 ' + hhmm());
         saveMirrorNow();
+        announceSave();
       }
       if (serverSync.again) { serverSync.again = false; serverFlush(); }
     });
@@ -1939,6 +1959,7 @@
   function buildEl(el) {
     var node = document.createElement('div');
     node.className = 'el el-' + el.type;
+    if (el.type === 'text' && el.bordered) node.classList.add('boxed');
     node.dataset.id = el.id;
     node.style.left = el.x + 'px';
     node.style.top = el.y + 'px';
@@ -2069,6 +2090,7 @@
     n.style.top = el.y + 'px';
     n.style.width = el.w + 'px';
     n.style.height = el.h + 'px';
+    if (el.type === 'text') n.classList.toggle('boxed', !!el.bordered);
     var inner = n.querySelector('.el-inner');
     var body = n.querySelector('.body');
     if (el.type === 'sticky' || el.type === 'tag') inner.style.background = el.color;
@@ -2135,7 +2157,7 @@
     floatingTextBar.style.top = Math.max(8, r.top - floatingTextBar.offsetHeight - 8) + 'px';
   }
   function textFormatHtml(el) {
-    return '<div class="sb-group"><span class="sb-label">字号</span><button data-sb="minus">−</button><span class="sb-val">' + el.fontSize + '</span><button data-sb="plus">＋</button></div><div class="sb-sep"></div><div class="sb-group"><button data-style="bold" class="' + (el.bold ? 'active' : '') + '" title="粗体"><b>B</b></button><button data-style="italic" class="' + (el.italic ? 'active' : '') + '" title="斜体"><i>I</i></button><button data-style="align" data-value="left" title="左对齐">≡</button><button data-style="align" data-value="center" title="居中">≡</button><button data-style="align" data-value="right" title="右对齐">≡</button></div><div class="sb-sep"></div><div class="sb-group"><input type="color" data-text-color value="' + el.color + '" title="文字颜色"></div>';
+    return '<div class="sb-group"><span class="sb-label">字号</span><button data-sb="minus">−</button><span class="sb-val">' + el.fontSize + '</span><button data-sb="plus">＋</button></div><div class="sb-sep"></div><div class="sb-group"><button data-style="bold" class="' + (el.bold ? 'active' : '') + '" title="粗体"><b>B</b></button><button data-style="italic" class="' + (el.italic ? 'active' : '') + '" title="斜体"><i>I</i></button><button data-style="boxed" class="' + (el.bordered ? 'active' : '') + '" title="加黑色边框">▭</button><button data-style="align" data-value="left" title="左对齐">≡</button><button data-style="align" data-value="center" title="居中">≡</button><button data-style="align" data-value="right" title="右对齐">≡</button></div><div class="sb-sep"></div><div class="sb-group"><input type="color" data-text-color value="' + el.color + '" title="文字颜色"></div>';
   }
   function renderFloatingTextBar() {
     if (!floatingTextBar) return;
@@ -2150,6 +2172,7 @@
     if (target.dataset.sb === 'minus' || target.dataset.sb === 'plus') el.fontSize = clamp(el.fontSize + (target.dataset.sb === 'plus' ? 2 : -2), 10, 96);
     else if (target.dataset.style === 'bold') el.bold = !el.bold;
     else if (target.dataset.style === 'italic') el.italic = !el.italic;
+    else if (target.dataset.style === 'boxed') el.bordered = !el.bordered;
     else if (target.dataset.style === 'align') el.align = target.dataset.value;
     else if (target.dataset.textColor) el.color = target.value;
     else return;
@@ -2239,6 +2262,38 @@
   });
 
   /* ------------------------------ element ops ------------------------------ */
+
+  /* 复制 / 粘贴（Ctrl+C / Ctrl+V）：内部剪贴板保存一份元素副本，粘贴时错开一点位置 */
+  var elClipboard = null;
+  function typeLabel(el) {
+    return el.type === 'image' ? '图片' : el.type === 'sticky' ? '便签' : el.type === 'tag' ? '标签' : el.type === 'shape' ? '图形' : '文字';
+  }
+  function copySelected() {
+    var el = selectedEl();
+    if (!el) return false;
+    elClipboard = JSON.parse(JSON.stringify(el));
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(JSON.stringify({ panelElement: el })).catch(function () { /* ignore */ });
+      }
+    } catch (e) { /* ignore */ }
+    toast('已复制' + typeLabel(el));
+    return true;
+  }
+  function pasteElement() {
+    if (!elClipboard) return false;
+    pushHistory();
+    var el = JSON.parse(JSON.stringify(elClipboard));
+    el.id = uid();
+    el.x = (Number(el.x) || 0) + 24;
+    el.y = (Number(el.y) || 0) + 24;
+    currentBoard().elements.push(el);
+    renderCanvas();
+    select(el.id);
+    markDirty();
+    toast('已粘贴' + typeLabel(el));
+    return true;
+  }
 
   function duplicateSelected() {
     var el = selectedEl();
@@ -4300,6 +4355,16 @@
     if (mod && e.key.toLowerCase() === 'z') {
       e.preventDefault();
       if (e.shiftKey) redo(); else undo();
+      return;
+    }
+
+    if (mod && e.key.toLowerCase() === 'c') {
+      if (selection) { e.preventDefault(); copySelected(); }
+      return;
+    }
+
+    if (mod && e.key.toLowerCase() === 'v') {
+      if (elClipboard) { e.preventDefault(); pasteElement(); }
       return;
     }
 
