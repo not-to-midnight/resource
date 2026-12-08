@@ -216,6 +216,24 @@
       return drawings.some(function (d) { return d.tool === 'eraser'; }) ? bakeErasers(drawings) : drawings;
     }
 
+    /* 锚点树：带 children 的是分组，叶子节点才是可跳转的锚点 */
+    function normAnchors(arr) {
+      if (!Array.isArray(arr)) return [];
+      return arr.filter(function (n) { return n && n.id; }).map(function (n) {
+        var out = { id: n.id, name: typeof n.name === 'string' && n.name ? n.name : '锚点' };
+        if (Array.isArray(n.children)) {
+          out.children = normAnchors(n.children);
+        } else {
+          out.x = Number(n.x) || 0;
+          out.y = Number(n.y) || 0;
+          out.scale = Number(n.scale) || 1;
+          /* 有限页画板：记录所在页（pageId 优先，page 作为页面被删后的兜底序号） */
+          if (typeof n.pageId === 'string' && n.pageId) out.pageId = n.pageId;
+          if (typeof n.page === 'number' && n.page >= 0) out.page = n.page | 0;
+        }
+        return out;
+      });
+    }
     function normBoard(b) {
       var m = b.mode === 'finite' ? 'finite' : 'infinite';
       var bgOk = b.bg === 'blank' || b.bg === 'dot' || b.bg === 'grid' || b.bg === 'line';
@@ -233,6 +251,7 @@
         elements: normElements(b.elements),
         drawings: normDrawings(b.drawings)
       };
+      out.anchors = normAnchors(b.anchors);
       if (m === 'finite') {
         // 多页：优先用 pages，老数据（单页）包成第一页
         var pages;
@@ -308,23 +327,111 @@
   }
   function boardsForStore() { return storeBoards(state.boards); }
 
+  var offlineWarnAt = 0;
+  function warnOffline() {
+    if (Date.now() - offlineWarnAt < 20000) return;
+    offlineWarnAt = Date.now();
+    toast('未连接本地服务：改动不会写入 panel/data，请启动 server.py 后刷新页面');
+  }
+
   function persist() {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(function () {
-      /* 已按画板分文件存到 panel/data 时，不再占用浏览器本地存储（有 5MB 上限） */
-      if (serverSync.ready && !serverSync.dead) return;
-      try {
-        localStorage.setItem(KEY, JSON.stringify({ boards: boardsForStore(), trashed: storeBoards(state.trashed), folders: state.folders || [], activeBoardId: state.activeBoardId, memos: state.memos }));
-      } catch (e) {
-        toast('本地存储空间不足，请删除部分图片后再试');
-      }
+      /* 存档只写 panel/data 分文件；整个工作台远超浏览器 5MB 配额，不再回退 localStorage */
+      if (!serverSync.ready || serverSync.dead) warnOffline();
     }, 250);
     serverSave();
   }
 
   /* ---------------- 存档写入仓库目录 panel/data ---------------- */
 
-  var serverSync = { timer: null, busy: false, again: false, known: {}, dead: false, ready: false, loaded: false };
+  var serverSync = { timer: null, busy: false, again: false, known: {}, dead: false, ready: false, loaded: false, fails: 0 };
+  var canMirror = false;      /* 存档读完后才允许写本机镜像，避免用空白默认画板覆盖 */
+  var mirrorTimer = null;
+  var reconnectTimer = null;
+  var saveStateEl = null;
+
+  /* ---------------- 本机镜像存档（IndexedDB，不受 5MB 限制） ----------------
+     作用：刷新时如果最后一次改动还没写进 panel/data，或服务临时连不上，
+     下次打开先从镜像恢复，避免「写的东西一刷新就没了」 */
+
+  var mirrorDb = null;
+  function mirrorOpen() {
+    if (mirrorDb) return Promise.resolve(mirrorDb);
+    return new Promise(function (resolve, reject) {
+      var req = indexedDB.open('panel-autosave', 1);
+      req.onupgradeneeded = function () {
+        var db = req.result;
+        if (!db.objectStoreNames.contains('snap')) db.createObjectStore('snap', { keyPath: 'id' });
+      };
+      req.onsuccess = function () { mirrorDb = req.result; resolve(mirrorDb); };
+      req.onerror = function () { reject(req.error); };
+    });
+  }
+  function mirrorWrite(entry) {
+    return mirrorOpen().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var tx = db.transaction('snap', 'readwrite');
+        tx.objectStore('snap').put(entry);
+        tx.oncomplete = function () { resolve(true); };
+        tx.onerror = function () { reject(tx.error); };
+      });
+    }).catch(function () { return false; });
+  }
+  function mirrorRead() {
+    return mirrorOpen().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var tx = db.transaction('snap', 'readonly');
+        var rq = tx.objectStore('snap').get('current');
+        rq.onsuccess = function () { resolve(rq.result || null); };
+        rq.onerror = function () { reject(rq.error); };
+      });
+    }).catch(function () { return null; });
+  }
+  var mirrorLast = 0;
+  function scheduleMirror() {
+    if (!canMirror) return;
+    /* 节流而不是防抖：连续打字时也保证每 1.2s 至少落一次本机镜像 */
+    var t = now(), wait = Math.max(0, 1200 - (t - mirrorLast));
+    clearTimeout(mirrorTimer);
+    if (wait === 0) {
+      mirrorLast = t;
+      mirrorWrite({ id: 'current', payload: serverSnapshot(), savedAt: t });
+    } else {
+      mirrorTimer = setTimeout(function () {
+        mirrorLast = now();
+        mirrorWrite({ id: 'current', payload: serverSnapshot(), savedAt: mirrorLast });
+      }, wait);
+    }
+  }
+  function saveMirrorNow() {
+    if (!canMirror) return;
+    clearTimeout(mirrorTimer);
+    mirrorWrite({ id: 'current', payload: serverSnapshot(), savedAt: now() });
+  }
+
+  function safeState(p) {
+    return p && Array.isArray(p.boards) && p.boards.length ? p : null;
+  }
+  /* 用各画板 updatedAt 判断哪份更新 */
+  function stateStamp(payload) {
+    var max = 0;
+    ((payload && payload.boards) || []).forEach(function (b) { if (b && b.updatedAt > max) max = b.updatedAt; });
+    ((payload && payload.trashed) || []).forEach(function (b) { if (b && b.updatedAt > max) max = b.updatedAt; });
+    return max;
+  }
+
+  function setSaveState(text, cls) {
+    if (!saveStateEl) saveStateEl = $('#saveState');
+    if (!saveStateEl) return;
+    saveStateEl.textContent = text;
+    saveStateEl.className = 'save-state' + (cls ? ' ' + cls : '');
+  }
+  function hhmm() {
+    var d = new Date(), p = function (n) { return n < 10 ? '0' + n : '' + n; };
+    return p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+
 
   function assetExt(type) {
     var t = (type || 'image/png').split('/')[1] || 'png';
@@ -343,15 +450,17 @@
   }
 
   function serverSave() {
-    if (!serverSync.ready || serverSync.dead) return;
+    /* 只有成功从 panel/data 载入过存档，才允许往回写，避免用浏览器里的旧副本覆盖磁盘 */
+    if (!serverSync.ready || !serverSync.loaded) return;
     clearTimeout(serverSync.timer);
-    serverSync.timer = setTimeout(serverFlush, 900);
+    serverSync.timer = setTimeout(serverFlush, 400);
   }
 
   function serverFlush() {
-    if (serverSync.dead || !serverSync.ready) return;
+    if (!serverSync.ready || !serverSync.loaded) return;
     if (serverSync.busy) { serverSync.again = true; return; }
     serverSync.busy = true;
+    setSaveState('保存中…', 'saving');
     var list = [];
     Promise.all([
       assetTx('assets', 'readonly', function (s) { return s.getAll(); }),
@@ -381,62 +490,136 @@
         });
       });
     }).then(function (res) {
-      if (res && res.ok === false) serverSync.dead = true;
+      serverSync.dead = !!(res && res.ok === false);
     }).catch(function () {
       serverSync.dead = true;
     }).then(function () {
       serverSync.busy = false;
-      if (serverSync.again && !serverSync.dead) serverFlush();
+      if (serverSync.dead) {
+        serverSync.fails = (serverSync.fails || 0) + 1;
+        setSaveState('保存失败，重试中', 'fail');
+        /* 服务临时不可用时自动重试，避免改动一直写不进磁盘 */
+        clearTimeout(reconnectTimer);
+        var wait = Math.min(30000, 4000 * Math.pow(2, Math.min(3, serverSync.fails - 1)));
+        reconnectTimer = setTimeout(function () {
+          if (serverSync.loaded) serverFlush();
+        }, wait);
+      } else {
+        serverSync.fails = 0;
+        setSaveState('已保存 ' + hhmm());
+        saveMirrorNow();
+      }
+      if (serverSync.again) { serverSync.again = false; serverFlush(); }
     });
   }
 
   /* 打开页面时优先读取仓库里的存档，并恢复截图库图片 */
-  function serverBoot() {
-    fetch('/api/data', { cache: 'no-store' }).then(function (res) {
-      if (!res.ok) throw new Error('no data');
-      return res.json();
-    }).then(function (data) {
-      var p = data && data.payload;
-      if (!p || !Array.isArray(p.boards) || !p.boards.length) throw new Error('empty');
-      serverSync.known = {};
-      (data.assets || []).forEach(function (a) {
-        if (a && a.id) serverSync.known[a.id] = a.file || (a.id + '.' + assetExt(a.type));
-      });
-      return Promise.all([
-        Promise.all((data.assetFolders || []).map(function (f) { return assetTx('folders', 'readwrite', function (s) { return s.put(f); }); })),
-        Promise.all((data.assets || []).map(function (a) {
-          if (!a || !a.id) return null;
-          return assetTx('assets', 'readonly', function (s) { return s.get(a.id); }).then(function (exist) {
-            if (exist || !a.file) return null;
-            return fetch('/data/assets/' + encodeURIComponent(a.file)).then(function (res) { return res.ok ? res.blob() : null; }).then(function (blob) {
-              if (!blob) return null;
-              return assetTx('assets', 'readwrite', function (s) { return s.put({ id: a.id, name: a.name, folderId: a.folderId || null, createdAt: a.createdAt || now(), type: a.type || blob.type, blob: blob }); });
-            });
+  function finishBoot() {
+    var mask = $('#bootMask');
+    if (mask) mask.hidden = true;
+  }
+  function bootFail() {
+    var mask = $('#bootMask'), text = $('#bootText'), retry = $('#bootRetry');
+    if (mask) mask.hidden = false;
+    if (text) text.textContent = '载入失败：没有连上本地服务，请运行 panel/server.py 后重试';
+    if (retry) { retry.hidden = false; retry.onclick = function () { location.reload(); }; }
+    setSaveState('未连接', 'fail');
+  }
+
+  function restoreServerAssets(data) {
+    serverSync.known = {};
+    (data.assets || []).forEach(function (a) {
+      if (a && a.id) serverSync.known[a.id] = a.file || (a.id + '.' + assetExt(a.type));
+    });
+    return Promise.all([
+      Promise.all((data.assetFolders || []).map(function (f) { return assetTx('folders', 'readwrite', function (s) { return s.put(f); }); })),
+      Promise.all((data.assets || []).map(function (a) {
+        if (!a || !a.id) return null;
+        return assetTx('assets', 'readonly', function (s) { return s.get(a.id); }).then(function (exist) {
+          if (exist || !a.file) return null;
+          return fetch('/data/assets/' + encodeURIComponent(a.file)).then(function (res) { return res.ok ? res.blob() : null; }).then(function (blob) {
+            if (!blob) return null;
+            return assetTx('assets', 'readwrite', function (s) { return s.put({ id: a.id, name: a.name, folderId: a.folderId || null, createdAt: a.createdAt || now(), type: a.type || blob.type, blob: blob }); });
           });
-        }))
-      ]).then(function () {
-        state = normalize(p);
+        });
+      }))
+    ]);
+  }
+
+  /* 磁盘存档 + 本机镜像 二选一（谁更新用谁）；读不到磁盘时用镜像兜底，
+     避免刷新后看到空白画板，也避免在空白画板上写字被覆盖 */
+  function serverBoot() {
+    var serverP = Promise.race([
+      fetch('/api/data', { cache: 'no-store' }).then(function (res) {
+        if (!res.ok) throw new Error('no data');
+        return res.json();
+      }),
+      new Promise(function (resolve) { setTimeout(function () { resolve(null); }, 15000); })
+    ]).catch(function () { return null; });
+
+    Promise.all([serverP, mirrorRead()]).then(function (r) {
+      var data = r[0], mirror = r[1];
+      var sp = data ? safeState(data.payload) : null;
+      var mp = mirror ? safeState(mirror.payload) : null;
+      if (!sp && !mp) { bootFail(); return; }
+      var useMirror = !!(mp && sp && stateStamp(mp) > stateStamp(sp) + 500);
+      var chosen = sp ? (useMirror ? mp : sp) : mp;
+      var assetP = sp ? restoreServerAssets(data) : Promise.resolve();
+      assetP.then(function () {
+        state = normalize(chosen);
         /* 存档已经在磁盘分文件保存，清掉旧的浏览器缓存副本，释放 5MB 配额 */
         try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ }
         selection = null;
         editingId = null;
-        serverSync.loaded = true;
+        /* 读到磁盘存档才允许回写；只从镜像恢复时先不动磁盘，等重连 */
+        serverSync.loaded = !!sp;
         serverSync.ready = true;
+        if (sp) serverSync.dead = false;
+        canMirror = true;
+        finishBoot();
         renderAll();
         if (typeof renderAssets === 'function') renderAssets();
-        toast('已从 panel/data 载入存档');
-        /* 首次启动时把旧版单文件存档拆分成 每画板一个文件 */
-        serverFlush();
-      });
-    }).catch(function () {
-      serverSync.ready = true;
-      serverFlush();
+        if (sp) {
+          toast(useMirror ? '已恢复本机较新的修改，并写回存档' : '已从 panel/data 载入存档');
+          setSaveState('已保存');
+          serverFlush();
+        } else {
+          toast('未连接本地服务：已载入本机缓存，连上后会自动写回');
+          setSaveState('本机缓存', 'fail');
+          scheduleReconnect();
+        }
+      }).catch(function () { bootFail(); });
     });
+  }
+
+  /* 从镜像启动时，等本地服务恢复再写回磁盘 */
+  function scheduleReconnect() {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(function () {
+      if (serverSync.loaded) return;
+      fetch('/api/data', { cache: 'no-store' }).then(function (res) {
+        if (!res.ok) throw new Error('no');
+        return res.json();
+      }).then(function (data) {
+        var sp = safeState(data && data.payload);
+        if (!sp) throw new Error('empty');
+        if (stateStamp(sp) > stateStamp(serverSnapshot()) + 500) {
+          /* 磁盘上是更新的内容，以磁盘为准 */
+          state = normalize(sp);
+          renderAll();
+        }
+        serverSync.dead = false;
+        serverSync.loaded = true;
+        serverFlush();
+        toast('已重新连接本地服务，改动已写回 panel/data');
+      }).catch(function () { scheduleReconnect(); });
+    }, 7000);
   }
 
   function markDirty() {
     var b = currentBoard();
     if (b) b.updatedAt = now();
+    scheduleMirror();
     persist();
   }
 
@@ -525,6 +708,7 @@
     renderSelbar();
     renderPageBar();
     updateHistoryBtns();
+    renderAnchorPanel();
   }
 
   /* 文件夹自动聚焦重命名（新建后） */
@@ -583,6 +767,19 @@
       if (e.target === del || e.target === move) return;
       if (name.getAttribute('contenteditable') === 'true') return;
       switchBoard(b.id);
+    });
+
+    /* 拖动画板：拖到文件夹上就移进去，拖到列表空白处就移出来 */
+    item.draggable = true;
+    item.addEventListener('dragstart', function (e) {
+      if (name.getAttribute('contenteditable') === 'true') { e.preventDefault(); return; }
+      e.dataTransfer.setData('text/panel-board', b.id);
+      e.dataTransfer.effectAllowed = 'move';
+      item.classList.add('dragging');
+    });
+    item.addEventListener('dragend', function () {
+      item.classList.remove('dragging');
+      clearBoardDrop();
     });
 
     del.addEventListener('click', function (e) {
@@ -694,6 +891,27 @@
     }
     wrap.appendChild(kidsBox);
 
+    /* 文件夹作为画板的放置目标 */
+    wrap.addEventListener('dragover', function (e) {
+      if (!e.dataTransfer || Array.prototype.indexOf.call(e.dataTransfer.types || [], 'text/panel-board') < 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer.dropEffect = 'move';
+      clearBoardDrop();
+      wrap.classList.add('drop-target');
+    });
+    wrap.addEventListener('dragleave', function (e) {
+      if (!wrap.contains(e.relatedTarget)) wrap.classList.remove('drop-target');
+    });
+    wrap.addEventListener('drop', function (e) {
+      var id = e.dataTransfer && e.dataTransfer.getData('text/panel-board');
+      if (!id) return;
+      e.preventDefault();
+      e.stopPropagation();
+      clearBoardDrop();
+      moveBoardToFolder(id, f.id);
+    });
+
     var clickTimer = null;
     head.addEventListener('click', function (e) {
       if (e.target === del || e.target === rename || e.target === move) return;
@@ -769,8 +987,60 @@
     }
   }
 
+  /* ---------------- 画板拖进文件夹 ---------------- */
+
+  function clearBoardDrop() {
+    if (!boardList) return;
+    Array.prototype.forEach.call(boardList.querySelectorAll('.drop-target'), function (n) { n.classList.remove('drop-target'); });
+  }
+
+  function moveBoardToFolder(boardId, folderId) {
+    var b = null;
+    state.boards.forEach(function (x) { if (x.id === boardId) b = x; });
+    if (!b) return;
+    folderId = folderId || null;
+    if ((b.folderId || null) === folderId) return;
+    if (folderId) {
+      var f = (state.folders || []).filter(function (x) { return x.id === folderId; })[0];
+      if (!f) return;
+      f.collapsed = false;
+    }
+    pushHistory();
+    b.folderId = folderId;
+    b.updatedAt = now();
+    persist();
+    renderSidebar();
+    toast(folderId ? '已移入「' + ((state.folders.filter(function (x) { return x.id === folderId; })[0] || {}).name || '文件夹') + '」' : '已移出文件夹');
+  }
+
+  if (boardList) {
+    boardList.addEventListener('dragover', function (e) {
+      if (!e.dataTransfer || Array.prototype.indexOf.call(e.dataTransfer.types || [], 'text/panel-board') < 0) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+    });
+    boardList.addEventListener('drop', function (e) {
+      var id = e.dataTransfer && e.dataTransfer.getData('text/panel-board');
+      if (!id) return;
+      e.preventDefault();
+      clearBoardDrop();
+      moveBoardToFolder(id, null);
+    });
+  }
+
   function renderTitle() {
-    boardTitle.value = currentBoard().name;
+    var b = currentBoard();
+    boardTitle.value = b.name;
+    var badge = $('#modeBadge');
+    if (badge) {
+      if (b.mode === 'finite') {
+        badge.textContent = '有限页 · ' + (Array.isArray(b.pages) ? b.pages.length : 1) + ' 页';
+        badge.className = 'mode-badge finite';
+      } else {
+        badge.textContent = '无限画板';
+        badge.className = 'mode-badge infinite';
+      }
+    }
   }
 
   function renderCanvas() {
@@ -857,6 +1127,12 @@
       stage.style.backgroundPosition = v.x + 'px ' + v.y + 'px';
     }
     zoomLabel.textContent = Math.round(v.scale * 100) + '%';
+    /* 图形只有描边可点：命中区宽度按当前缩放反向换算，屏幕上约 14px */
+    $$('.el.el-shape .shape-hit', canvas).forEach(function (p) {
+      p.setAttribute('stroke-width', String(14 / (v.scale || 1)));
+    });
+    /* 锚点按钮两种画板都显示：有限页锚点会记住所在页 */
+    if (anchorBtn) anchorBtn.hidden = false;
     cullCanvasDOM();
     if (paintCanvas) drawPaint();
   }
@@ -1690,7 +1966,17 @@
         var tip = document.createElementNS('http://www.w3.org/2000/svg', 'path'); tip.setAttribute('d', 'M0,0 L0,6 L7,3 z'); tip.setAttribute('fill', el.stroke); marker.appendChild(tip);
         var defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs'); defs.appendChild(marker); svg.appendChild(defs); shapeNode.setAttribute('marker-end', 'url(#arrow-' + el.id + ')');
       }
-      svg.appendChild(shapeNode); inner.appendChild(svg);
+      svg.appendChild(shapeNode);
+      /* 透明描边副本：只有边框附近可选中，宽度随缩放换算保证屏幕手感一致 */
+      var hit = shapeNode.cloneNode(false);
+      hit.setAttribute('class', 'shape-hit');
+      hit.setAttribute('fill', 'none');
+      hit.setAttribute('stroke', 'transparent');
+      hit.setAttribute('stroke-linecap', 'round');
+      hit.removeAttribute('marker-end');
+      hit.setAttribute('stroke-width', String(14 / (currentBoard().view.scale || 1)));
+      svg.appendChild(hit);
+      inner.appendChild(svg);
     } else if (el.type === 'image') {
       var img = document.createElement('img');
       img.src = el.src || '';
@@ -1804,6 +2090,17 @@
         else { shape.setAttribute('x', inset); shape.setAttribute('y', inset); shape.setAttribute('width', Math.max(0, el.w - el.lineWidth)); shape.setAttribute('height', Math.max(0, el.h - el.lineWidth)); }
       }
       var tip = n.querySelector('marker path'); if (tip) tip.setAttribute('fill', el.stroke);
+      var hit = n.querySelector('svg > .shape-hit');
+      if (hit && shape) {
+        Array.prototype.forEach.call(shape.attributes, function (a) {
+          if (a.name === 'class' || a.name === 'marker-end') return;
+          hit.setAttribute(a.name, a.value);
+        });
+        hit.setAttribute('class', 'shape-hit');
+        hit.setAttribute('fill', 'none');
+        hit.setAttribute('stroke', 'transparent');
+        hit.setAttribute('stroke-width', String(14 / (currentBoard().view.scale || 1)));
+      }
     }
   }
 
@@ -2079,7 +2376,10 @@
     var start = pendingShapePoint || screenToWorld(e.clientX, e.clientY), kind = pendingShape;
     pendingShapePoint = null;
     pushHistory();
-    var el = { id: uid(), type: 'shape', shape: kind, x: start.x, y: start.y, w: 2, h: 2, text: '', fontSize: 16, color: '#1c2130', stroke: shapeStyle.stroke, fill: shapeStyle.fill, lineWidth: shapeStyle.lineWidth, directionX: 1, directionY: 1 };
+    /* 线宽同样按当前缩放反向换算：设定值按屏幕像素看，缩放下粗细观感一致 */
+    var viewScale = (currentBoard().view && currentBoard().view.scale) || 1;
+    var lineWorld = Math.round((shapeStyle.lineWidth / viewScale) * 10) / 10;
+    var el = { id: uid(), type: 'shape', shape: kind, x: start.x, y: start.y, w: 2, h: 2, text: '', fontSize: 16, color: '#1c2130', stroke: shapeStyle.stroke, fill: shapeStyle.fill, lineWidth: Math.max(0.5, lineWorld), directionX: 1, directionY: 1 };
     currentBoard().elements.push(el); renderCanvas(); select(el.id);
     function move(ev) {
       var p = screenToWorld(ev.clientX, ev.clientY);
@@ -3362,6 +3662,66 @@
     if (exitBtn) exitBrushMode();
   });
 
+  /* 画笔工具栏可拖动：拖左侧握把或空白处移动，位置记在本地 */
+  (function () {
+    var bar = $('#brushbar');
+    var grip = $('#brushGrip');
+    var POS_KEY = 'panel-brushbar-pos-v1';
+    var pos = null;
+    try { pos = JSON.parse(localStorage.getItem(POS_KEY) || 'null'); } catch (e) { pos = null; }
+
+    function paint() {
+      if (!pos) return;
+      bar.style.left = pos.left + 'px';
+      bar.style.top = pos.top + 'px';
+      bar.style.transform = 'none';
+    }
+    function clampToStage() {
+      if (!pos) return;
+      var sr = stage.getBoundingClientRect(), r = bar.getBoundingClientRect();
+      var left = clamp(pos.left, 0, Math.max(0, sr.width - r.width));
+      var top = clamp(pos.top, 0, Math.max(0, sr.height - r.height));
+      if (left !== pos.left || top !== pos.top) { pos = { left: left, top: top }; paint(); }
+    }
+    function savePos() {
+      try { localStorage.setItem(POS_KEY, JSON.stringify(pos || { left: 0, top: 0 })); } catch (e) { /* ignore */ }
+    }
+
+    bar.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0) return;
+      var fromGrip = e.target === grip || e.target.closest('#brushGrip');
+      if (!fromGrip && e.target.closest('button, input, .bs-group')) return;
+      e.preventDefault();
+      var sr = stage.getBoundingClientRect(), r = bar.getBoundingClientRect();
+      var ox = e.clientX - r.left, oy = e.clientY - r.top, w = r.width, h = r.height;
+      bar.classList.add('dragging');
+      function mv(ev) {
+        pos = {
+          left: clamp(ev.clientX - sr.left - ox, 0, Math.max(0, sr.width - w)),
+          top: clamp(ev.clientY - sr.top - oy, 0, Math.max(0, sr.height - h))
+        };
+        paint();
+      }
+      function up() {
+        window.removeEventListener('pointermove', mv);
+        window.removeEventListener('pointerup', up);
+        bar.classList.remove('dragging');
+        savePos();
+      }
+      window.addEventListener('pointermove', mv);
+      window.addEventListener('pointerup', up);
+    });
+
+    // 显示时套用保存的位置，并防止窗口变化后超出画布
+    new MutationObserver(function () {
+      if (bar.hidden) return;
+      paint();
+      requestAnimationFrame(clampToStage);
+    }).observe(bar, { attributes: true, attributeFilter: ['hidden'] });
+    window.addEventListener('resize', function () { if (!bar.hidden) clampToStage(); });
+    paint();
+  })();
+
   $('#brushColor').addEventListener('input', function () {
     brushState.color = this.value;
     syncBrushSubUI();
@@ -3564,7 +3924,7 @@
       shapeLbl.textContent = pendingShape ? (shapeNames[pendingShape] || '图形') : '图形';
     }
   }
-  var PALETTE_ROOT = '<button data-tool="text">文字</button><button data-tool="sticky">便签</button><button data-tool="tag">标签</button><button data-tool="image">图片</button><button data-tool="shape">图形 ▸</button><button data-tool="brush">画笔</button><button data-tool="lasso">套索</button><button data-tool="bg">背景</button><button data-tool="assets">截图库</button>';
+  var PALETTE_ROOT = '<button data-tool="text">文字</button><button data-tool="sticky">便签</button><button data-tool="tag">标签</button><button data-tool="image">图片</button><button data-tool="shape">图形 ▸</button><button data-tool="brush">画笔</button><button data-tool="lasso">套索</button><button data-tool="anchor">锚点</button><button data-tool="bg">背景</button><button data-tool="assets">截图库</button>';
   var PALETTE_SHAPES = '<button data-shape="rect">矩形</button><button data-shape="ellipse">圆形</button><button data-shape="line">直线</button><button data-shape="arrow">箭头</button>';
 
   var contextSubTimer = null;
@@ -3750,6 +4110,7 @@
     else if (tool === 'lasso') { if (lasso.active) exitLassoMode(); else enterLassoMode(); }
     else if (tool === 'bg') $('#bgBtn').click();
     else if (tool === 'assets') $('#assetsOpen').click();
+    else if (tool === 'anchor') openAnchorPanel();
   });
   /* 画布区域一律屏蔽浏览器原生右键菜单；capture 阶段执行，避免被其他处理器中断 */
   function blockNativeContextMenu(e) {
@@ -3763,9 +4124,19 @@
   }, true);
 
   /* 拖动画布时禁止浏览器原生拖拽/文本选择：
-     否则会把图片或选中文字拖到标签栏，触发浏览器新开页面 */
-  stage.addEventListener('dragstart', function (e) { e.preventDefault(); });
-  stage.addEventListener('selectstart', function (e) { if (!editingId) e.preventDefault(); });
+     否则会把图片或选中文字拖到标签栏，触发浏览器新开页面。
+     锚点面板里的行本身要能拖，所以放行面板内部 */
+  function inAnchorPanel(t) {
+    return !!(t && t.closest && t.closest('.anchor-panel'));
+  }
+  stage.addEventListener('dragstart', function (e) {
+    if (inAnchorPanel(e.target)) return;
+    e.preventDefault();
+  });
+  stage.addEventListener('selectstart', function (e) {
+    if (editingId || inAnchorPanel(e.target)) return;
+    e.preventDefault();
+  });
 
   /* drag & drop images */
   ['dragenter', 'dragover'].forEach(function (t) {
@@ -4009,10 +4380,6 @@
   });
 
   window.addEventListener('beforeunload', function () {
-    /* 只有服务不可用时才退回浏览器本地存储 */
-    if (!serverSync.ready || serverSync.dead) {
-      try { localStorage.setItem(KEY, JSON.stringify({ boards: boardsForStore(), trashed: storeBoards(state.trashed), folders: state.folders || [], activeBoardId: state.activeBoardId, memos: state.memos })); } catch (e) { /* ignore */ }
-    }
     /* 关闭页面时补一次存档，避免最后 1 秒内的改动丢失（sendBeacon 有体积上限，只补小改动） */
     try {
       if (serverSync.ready && !serverSync.dead && navigator.sendBeacon) {
@@ -4023,6 +4390,338 @@
       }
     } catch (e) { /* ignore */ }
   });
+
+  /* 切到后台 / 关闭标签页时立刻落盘一次，缩短「刚写完就刷新」的丢失窗口 */
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState !== 'hidden') return;
+    saveMirrorNow();
+    if (serverSync.loaded) serverFlush();
+  });
+  window.addEventListener('pagehide', function () { saveMirrorNow(); });
+
+  /* ------------------------------ anchors ------------------------------ */
+
+  var anchorBtn = document.getElementById('anchorBtn');
+  var anchorPanel = document.getElementById('anchorPanel');
+  var anchorList = document.getElementById('anchorList');
+  var anchorCollapsed = {};
+
+  function anchorRoot() {
+    var b = currentBoard();
+    if (!Array.isArray(b.anchors)) b.anchors = [];
+    return b.anchors;
+  }
+  function walkAnchors(nodes, fn) {
+    (nodes || []).forEach(function (n) { fn(n); if (n.children) walkAnchors(n.children, fn); });
+  }
+  function findAnchor(nodes, id) {
+    for (var i = 0; i < (nodes || []).length; i++) {
+      var n = nodes[i];
+      if (n.id === id) return { node: n, list: nodes };
+      if (n.children) { var r = findAnchor(n.children, id); if (r) return r; }
+    }
+    return null;
+  }
+  function countAnchorLeaves(nodes) {
+    var c = 0;
+    walkAnchors(nodes, function (n) { if (!n.children) c++; });
+    return c;
+  }
+  function countAnchorGroups(nodes) {
+    var c = 0;
+    walkAnchors(nodes, function (n) { if (n.children) c++; });
+    return c;
+  }
+
+  function closeAnchorPanel() { if (anchorPanel) anchorPanel.hidden = true; }
+  function openAnchorPanel() {
+    if (!anchorPanel) return;
+    anchorPanel.hidden = false;
+    renderAnchorPanel();
+  }
+  function toggleAnchorPanel() {
+    if (!anchorPanel) return;
+    if (anchorPanel.hidden) openAnchorPanel(); else closeAnchorPanel();
+  }
+
+  function jumpToAnchor(node) {
+    var b = currentBoard();
+    /* 有限页画板：先切到锚点所在的页，再回到页内位置 */
+    if (b.mode === 'finite' && Array.isArray(b.pages) && b.pages.length) {
+      var idx = -1;
+      if (node.pageId) {
+        for (var i = 0; i < b.pages.length; i++) {
+          if (b.pages[i].id === node.pageId) { idx = i; break; }
+        }
+      }
+      if (idx < 0 && typeof node.page === 'number') {
+        idx = Math.min(Math.max(0, node.page | 0), b.pages.length - 1);
+      }
+      if (idx >= 0 && idx !== b.activePage) switchPage(idx);
+      b = currentBoard();
+    }
+    var v = b.view;
+    v.scale = Math.min(3, Math.max(0.2, Number(node.scale) || v.scale));
+    v.x = stage.clientWidth / 2 - node.x * v.scale;
+    v.y = stage.clientHeight / 2 - node.y * v.scale;
+    applyView();
+    markDirty();
+  }
+
+  /* 用当前视野造一个新锚点（有限页画板带上页码） */
+  function makeAnchorNode() {
+    var b = currentBoard();
+    var center = centerOfViewport();
+    var node = {
+      id: uid(),
+      name: '锚点 ' + (countAnchorLeaves(anchorRoot()) + 1),
+      x: Math.round(center.x),
+      y: Math.round(center.y),
+      scale: b.view.scale
+    };
+    if (b.mode === 'finite' && Array.isArray(b.pages) && b.pages.length) {
+      node.pageId = b.pages[b.activePage].id;
+      node.page = b.activePage;
+    }
+    return node;
+  }
+
+  /* 加到某个分组里（或根目录末尾） */
+  function addAnchorAtView(parentId) {
+    var nodes = anchorRoot();
+    var node = makeAnchorNode();
+    if (parentId) {
+      var found = findAnchor(nodes, parentId);
+      if (!found) return;
+      var parent = found.node;
+      if (!Array.isArray(parent.children)) parent.children = [];
+      parent.children.push(node);
+      anchorCollapsed[parent.id] = false;
+    } else {
+      nodes.push(node);
+    }
+    pushHistory();
+    markDirty();
+    renderAnchorPanel();
+    toast('已添加' + node.name);
+  }
+
+  /* 在某个锚点后面加一个同级锚点（不会把锚点变成文件夹） */
+  function addAnchorSibling(node, list) {
+    var fresh = makeAnchorNode();
+    var idx = list.indexOf(node);
+    if (idx < 0) list.push(fresh); else list.splice(idx + 1, 0, fresh);
+    pushHistory();
+    markDirty();
+    renderAnchorPanel();
+    toast('已添加' + fresh.name);
+  }
+
+  function addAnchorGroup(parentId) {
+    var nodes = anchorRoot();
+    var node = { id: uid(), name: '分组 ' + (countAnchorGroups(nodes) + 1), children: [] };
+    if (parentId) {
+      var found = findAnchor(nodes, parentId);
+      if (!found) return;
+      var parent = found.node;
+      if (!Array.isArray(parent.children)) parent.children = [];
+      parent.children.push(node);
+      anchorCollapsed[parent.id] = false;
+    } else {
+      nodes.push(node);
+    }
+    anchorCollapsed[node.id] = false;
+    pushHistory();
+    markDirty();
+    renderAnchorPanel();
+    /* 新建后直接进入命名，避免出现一个不知名的文件夹 */
+    var row = anchorList && anchorList.querySelector('.anchor-row[data-id="' + node.id + '"]');
+    if (row) startAnchorRename(row, node);
+  }
+
+  function renderAnchorPanel() {
+    if (!anchorPanel || anchorPanel.hidden || !anchorList) return;
+    var b = currentBoard();
+    var nodes = b.anchors || [];
+    if (!nodes.length) {
+      anchorList.innerHTML = '<div class="anchor-empty">' + (b.mode === 'finite'
+        ? '还没有锚点。翻到某一页、调好位置后点「＋ 锚点」，以后一键回到这一页的这个位置。'
+        : '还没有锚点。调好视野后点「＋ 锚点」，以后一键回到这里。') + '</div>';
+      return;
+    }
+    /* 有限页画板：把锚点所在页显示成 P1 / P2 … */
+    function pageLabel(n) {
+      if (b.mode !== 'finite' || !Array.isArray(b.pages)) return '';
+      var idx = -1;
+      if (n.pageId) {
+        for (var i = 0; i < b.pages.length; i++) if (b.pages[i].id === n.pageId) { idx = i; break; }
+      }
+      if (idx < 0 && typeof n.page === 'number') idx = Math.min(Math.max(0, n.page | 0), b.pages.length - 1);
+      return idx >= 0 ? '<span class="anc-page">P' + (idx + 1) + '</span>' : '';
+    }
+    var html = '';
+    (function build(list, depth) {
+      list.forEach(function (n) {
+        var isGroup = Array.isArray(n.children);
+        html += '<div class="anchor-row ' + (isGroup ? 'group' : 'leaf') + '" data-id="' + n.id + '" draggable="true" style="padding-left:' + (4 + depth * 14) + 'px">';
+        html += isGroup
+          ? '<button class="anc-caret" data-act="toggle">' + (anchorCollapsed[n.id] ? '▸' : '▾') + '</button><span class="anc-icon">📁</span>'
+          : '<span class="anc-caret"></span><span class="anc-icon">📍</span>';
+        html += '<span class="anc-name" data-act="' + (isGroup ? 'toggle' : 'jump') + '" title="' + esc(n.name) + '">' + esc(n.name) + '</span>';
+        html += pageLabel(n);
+        html += '<span class="anc-acts">' +
+          '<button data-act="add" title="' + (isGroup ? '在这个分组里添加锚点' : '在它后面添加同级锚点') + '">＋</button>' +
+          (isGroup ? '<button data-act="addgroup" title="在分组里新建子分组">📁＋</button>' : '') +
+          '<button data-act="rename" title="重命名">✎</button>' +
+          '<button data-act="del" title="删除">🗑</button>' +
+          '</span>';
+        html += '</div>';
+        if (isGroup && !anchorCollapsed[n.id]) build(n.children, depth + 1);
+      });
+    })(nodes, 0);
+    anchorList.innerHTML = html;
+  }
+
+  function startAnchorRename(row, node) {
+    var nameEl = row.querySelector('.anc-name');
+    if (!nameEl) return;
+    var input = document.createElement('input');
+    input.className = 'anc-rename';
+    input.value = node.name;
+    nameEl.replaceWith(input);
+    input.focus();
+    input.select();
+    function done(ok) {
+      var v = input.value.trim();
+      if (ok && v && v !== node.name) {
+        node.name = v;
+        pushHistory();
+        markDirty();
+      }
+      renderAnchorPanel();
+    }
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); done(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); done(false); }
+    });
+    input.addEventListener('blur', function () { done(true); });
+    input.addEventListener('click', function (e) { e.stopPropagation(); });
+  }
+
+  function removeAnchorNode(node, list) {
+    var isGroup = Array.isArray(node.children);
+    var leaves = 0;
+    walkAnchors([node], function (n) { if (!n.children) leaves++; });
+    var msg = isGroup
+      ? '删除分组「' + node.name + '」及其中 ' + leaves + ' 个锚点？'
+      : '删除锚点「' + node.name + '」？';
+    if (!confirm(msg)) return;
+    var idx = list.indexOf(node);
+    if (idx < 0) return;
+    pushHistory();
+    list.splice(idx, 1);
+    markDirty();
+    renderAnchorPanel();
+  }
+
+  /* 拖动锚点：拖到分组上放进去，拖到锚点上放到它后面，拖到空白处移到根目录 */
+  function moveAnchorTo(dragId, targetId) {
+    var from = findAnchor(anchorRoot(), dragId);
+    if (!from) return;
+    var node = from.node;
+    if (dragId === targetId) return;
+    var target = targetId ? findAnchor(anchorRoot(), targetId) : null;
+    if (target && (target.node === node || (node.children && findAnchor(node.children, targetId)))) return;
+    pushHistory();
+    var idx = from.list.indexOf(node);
+    if (idx < 0) return;
+    from.list.splice(idx, 1);
+    if (!target) {
+      anchorRoot().push(node);
+    } else if (Array.isArray(target.node.children)) {
+      target.node.children.push(node);
+      anchorCollapsed[target.node.id] = false;
+    } else {
+      var ti = target.list.indexOf(target.node);
+      target.list.splice(ti + 1, 0, node);
+    }
+    markDirty();
+    renderAnchorPanel();
+    toast('已移动「' + node.name + '」');
+  }
+
+  if (anchorList) {
+    anchorList.addEventListener('click', function (e) {
+      var row = e.target.closest('.anchor-row');
+      if (!row) return;
+      var found = findAnchor(anchorRoot(), row.dataset.id);
+      if (!found) return;
+      var node = found.node;
+      var isGroup = Array.isArray(node.children);
+      var actEl = e.target.closest('[data-act]');
+      var act = actEl ? actEl.dataset.act : '';
+      if (act === 'toggle') {
+        anchorCollapsed[node.id] = !anchorCollapsed[node.id];
+        renderAnchorPanel();
+      } else if (act === 'jump') {
+        if (!isGroup) jumpToAnchor(node);
+      } else if (act === 'add') {
+        if (isGroup) addAnchorAtView(node.id);
+        else addAnchorSibling(node, found.list);
+      } else if (act === 'addgroup') {
+        addAnchorGroup(node.id);
+      } else if (act === 'rename') {
+        startAnchorRename(row, node);
+      } else if (act === 'del') {
+        removeAnchorNode(node, found.list);
+      }
+    });
+
+    var dragAnchorId = null;
+    anchorList.addEventListener('dragstart', function (e) {
+      if (e.target.closest('input')) { e.preventDefault(); return; }
+      var row = e.target.closest('.anchor-row');
+      if (!row) return;
+      dragAnchorId = row.dataset.id;
+      e.dataTransfer.setData('text/panel-anchor', dragAnchorId);
+      e.dataTransfer.effectAllowed = 'move';
+      row.classList.add('dragging');
+    });
+    anchorList.addEventListener('dragend', function (e) {
+      var row = e.target.closest('.anchor-row');
+      if (row) row.classList.remove('dragging');
+      Array.prototype.forEach.call(anchorList.querySelectorAll('.drop-into'), function (n) { n.classList.remove('drop-into'); });
+      dragAnchorId = null;
+    });
+    anchorList.addEventListener('dragover', function (e) {
+      var dt = e.dataTransfer;
+      if (!dt || Array.prototype.indexOf.call(dt.types || [], 'text/panel-anchor') < 0) return;
+      e.preventDefault();
+      dt.dropEffect = 'move';
+      Array.prototype.forEach.call(anchorList.querySelectorAll('.drop-into'), function (n) { n.classList.remove('drop-into'); });
+      var row = e.target.closest('.anchor-row');
+      if (row) row.classList.add('drop-into');
+    });
+    anchorList.addEventListener('dragleave', function (e) {
+      if (!anchorList.contains(e.relatedTarget)) {
+        Array.prototype.forEach.call(anchorList.querySelectorAll('.drop-into'), function (n) { n.classList.remove('drop-into'); });
+      }
+    });
+    anchorList.addEventListener('drop', function (e) {
+      var id = dragAnchorId || (e.dataTransfer && e.dataTransfer.getData('text/panel-anchor'));
+      if (!id) return;
+      e.preventDefault();
+      var row = e.target.closest('.anchor-row');
+      Array.prototype.forEach.call(anchorList.querySelectorAll('.drop-into'), function (n) { n.classList.remove('drop-into'); });
+      moveAnchorTo(id, row ? row.dataset.id : null);
+    });
+  }
+  if (anchorBtn) anchorBtn.addEventListener('click', toggleAnchorPanel);
+  if (anchorPanel) {
+    document.getElementById('anchorAdd').addEventListener('click', function () { addAnchorAtView(null); });
+    document.getElementById('anchorGroup').addEventListener('click', function () { addAnchorGroup(null); });
+    document.getElementById('anchorClose').addEventListener('click', closeAnchorPanel);
+  }
 
   /* ------------------------------ init ------------------------------ */
 

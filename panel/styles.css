@@ -1,4 +1,4 @@
-:root {
+﻿:root {
   --bg: #f6f4ef;
   --paper: #fbfaf7;
   --panel: #ffffff;
@@ -455,6 +455,122 @@ input { font: inherit; }
   border-radius: 8px;
   outline: none;
 }
+
+/* 画板模式徽标：一眼区分无限画板 / 有限页 */
+.mode-badge {
+  flex: none;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 20px;
+  color: #6b6478;
+  background: #f1eff6;
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+.mode-badge.infinite {
+  color: #2b6cb0;
+  background: #eaf2ff;
+  border-color: #cfe0ff;
+}
+
+/* 有限页画板里锚点所在页的标记 */
+.anchor-row .anc-page {
+  flex: none;
+  font-size: 11px;
+  line-height: 16px;
+  padding: 0 6px;
+  border-radius: 999px;
+  color: #2b6cb0;
+  background: #eaf2ff;
+}
+
+/* 缩放条里的锚点按钮做成强调色，避免和缩放按钮混在一起 */
+.zoombar #anchorBtn {
+  color: #2b6cb0;
+  background: #eaf2ff;
+  font-weight: 600;
+}
+.zoombar #anchorBtn:hover { background: #dceaff; }
+
+/* 顶栏存档状态 */
+.save-state {
+  flex: none;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 20px;
+  color: #4a7c59;
+  background: #eef7f0;
+  border: 1px solid #d5e9da;
+  white-space: nowrap;
+}
+.save-state.saving { color: #8a6d2f; background: #fbf4e2; border-color: #f0e2bf; }
+.save-state.fail { color: #b5442b; background: #fdeeea; border-color: #f3d2c9; }
+
+/* 载入遮罩：存档读完之前挡住画布，避免在空白画板上写东西被覆盖 */
+.boot-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(246, 244, 239, 0.92);
+  backdrop-filter: blur(2px);
+}
+.boot-mask[hidden] { display: none; }
+.boot-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 26px 30px;
+  background: #fffdf8;
+  border: 1px solid #d8d4ca;
+  border-radius: 14px;
+  box-shadow: 0 16px 40px rgba(28, 33, 48, 0.16);
+}
+.boot-spin {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 3px solid #e2ddd2;
+  border-top-color: #2b6cb0;
+  animation: bootspin 0.9s linear infinite;
+}
+@keyframes bootspin { to { transform: rotate(360deg); } }
+.boot-text { font-size: 14px; color: #3d4354; text-align: center; max-width: 260px; }
+.boot-retry {
+  height: 32px;
+  padding: 0 16px;
+  border-radius: 8px;
+  border: 1px solid #cfe0ff;
+  background: #eaf2ff;
+  color: #2b6cb0;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* 拖动：画板拖进文件夹、锚点拖进分组 */
+.board-item.dragging,
+.anchor-row.dragging { opacity: 0.45; }
+.folder-block.drop-target {
+  background: #eaf2ff;
+  outline: 1px dashed #2b6cb0;
+  outline-offset: -1px;
+  border-radius: 8px;
+}
+.anchor-row.drop-into {
+  background: #eaf2ff;
+  box-shadow: inset 0 0 0 1px #cfe0ff;
+}
+
+
+
 
 .board-title:hover { background: #f6f5f1; }
 .board-title:focus { background: #f2f1ec; }
@@ -1657,6 +1773,19 @@ kbd {
   user-select: none;
 }
 .brushbar[hidden] { display: none; }
+.brushbar .bs-grip {
+  cursor: grab;
+  padding: 0 2px;
+  font-size: 13px;
+  line-height: 1;
+  letter-spacing: -1px;
+  color: #7c859b;
+  user-select: none;
+  touch-action: none;
+}
+.brushbar .bs-grip:hover { color: #cfd6e6; }
+.brushbar.dragging,
+.brushbar.dragging .bs-grip { cursor: grabbing; }
 
 .floating-textbar {
   position: fixed;
@@ -1761,4 +1890,104 @@ kbd {
   .brushbar { top: 8px; padding: 6px 8px; gap: 4px; flex-wrap: wrap; max-width: calc(100% - 24px); }
   .brushbar #brushW, .brushbar #eraserW { width: 70px; }
   .brushbar .swatch-brush { width: 20px; height: 20px; }
+}
+
+/* ------------------------------ 图形描边选取 ------------------------------ */
+/* 图形只有描边附近可点选，内部空白交给画布平移 */
+.el.el-shape,
+.el.el-shape .el-inner { pointer-events: none; }
+.el.el-shape .shape-hit { pointer-events: stroke; cursor: move; }
+.el.el-shape .handle { pointer-events: auto; }
+
+/* ------------------------------ 锚点面板 ------------------------------ */
+.zoombar button[hidden] { display: none; }
+.anchor-panel {
+  position: absolute;
+  top: 64px;
+  right: 16px;
+  width: 272px;
+  max-height: calc(100% - 130px);
+  display: flex;
+  flex-direction: column;
+  background: #fffdf8;
+  border: 1px solid #d8d4ca;
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(28, 33, 48, .14);
+  z-index: 40;
+  overflow: hidden;
+}
+.anchor-panel[hidden] { display: none; }
+.anchor-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 10px;
+  border-bottom: 1px solid #ece8df;
+}
+.anchor-head b { font-size: 13px; color: #3d3620; }
+.anchor-grow { flex: 1; }
+.anchor-head button {
+  border: 1px solid #ded9cd;
+  background: #fff;
+  color: #5d5a4e;
+  font-size: 11.5px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.anchor-head button:hover { background: #f3efe6; }
+.anchor-tip { padding: 6px 12px 4px; font-size: 11px; color: #9a958a; }
+.anchor-list { overflow: auto; padding: 2px 6px 8px; }
+.anchor-empty { padding: 14px 8px; font-size: 12px; color: #9a958a; line-height: 1.6; }
+.anchor-row {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 27px;
+  padding-right: 3px;
+  border-radius: 6px;
+}
+.anchor-row:hover { background: #f4f1e9; }
+.anchor-row .anc-caret {
+  width: 16px;
+  height: 22px;
+  border: none;
+  background: none;
+  color: #8b8676;
+  font-size: 10px;
+  cursor: pointer;
+  padding: 0;
+}
+.anchor-row .anc-icon { width: 16px; text-align: center; font-size: 12px; }
+.anchor-row .anc-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  color: #4a463a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.anchor-row.leaf .anc-name { cursor: pointer; color: #1a66d6; }
+.anchor-row.leaf:hover .anc-name { text-decoration: underline; }
+.anchor-row .anc-acts { display: none; gap: 1px; }
+.anchor-row:hover .anc-acts { display: flex; }
+.anchor-row .anc-acts button {
+  border: none;
+  background: none;
+  color: #8b8676;
+  font-size: 11px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.anchor-row .anc-acts button:hover { background: #e9e4d8; color: #3d3620; }
+.anchor-row input.anc-rename {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  border: 1px solid #cfcabc;
+  border-radius: 4px;
+  padding: 1px 4px;
+  outline: none;
 }

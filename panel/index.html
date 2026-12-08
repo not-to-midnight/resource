@@ -6,9 +6,17 @@
 <meta name="theme-color" content="#161a24" />
 <title>私人工作台 · 无限画板</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23161a24'/%3E%3Cpath d='M14 22h36M32 22v24M22 46h20' stroke='%238ea5ff' stroke-width='5' stroke-linecap='round'/%3E%3C/svg%3E" />
-<link rel="stylesheet" href="styles.css?v=20261127g" />
+<link rel="stylesheet" href="styles.css?v=20261203e" />
 </head>
 <body>
+  <div class="boot-mask" id="bootMask">
+    <div class="boot-box">
+      <div class="boot-spin"></div>
+      <div class="boot-text" id="bootText">正在载入存档…</div>
+      <button class="boot-retry" id="bootRetry" hidden>重新载入</button>
+    </div>
+  </div>
+
   <div class="app">
     <aside class="sidebar" id="sidebar">
       <div class="brand">
@@ -78,6 +86,8 @@
         </button>
 
         <input class="board-title" id="boardTitle" placeholder="画板名称" autocomplete="off" spellcheck="false" />
+        <span class="mode-badge" id="modeBadge">无限画板</span>
+        <span class="save-state" id="saveState">载入中…</span>
 
         <div class="top-actions">
           <button class="tool" data-add="text" title="添加文字 (T)">
@@ -142,6 +152,19 @@
           <button id="zoomIn" title="放大">＋</button>
           <span class="zoom-sep"></span>
           <button id="zoomFit" title="适应内容">适应</button>
+          <button id="anchorBtn" title="锚点：保存当前视野，快速定位">锚点</button>
+        </div>
+
+        <div class="anchor-panel" id="anchorPanel" hidden>
+          <div class="anchor-head">
+            <b>锚点</b>
+            <span class="anchor-grow"></span>
+            <button id="anchorAdd" title="把当前视野存为锚点">＋ 锚点</button>
+            <button id="anchorGroup" title="新建分组">＋ 分组</button>
+            <button id="anchorClose" title="关闭">✕</button>
+          </div>
+          <div class="anchor-tip">点击锚点跳转；有子节点的为分组</div>
+          <div class="anchor-list" id="anchorList"></div>
         </div>
 
         <div class="pagebar" id="pagebar" hidden>
@@ -162,6 +185,7 @@
         </div>
 
         <div class="brushbar" id="brushbar" hidden>
+          <span class="bs-grip" id="brushGrip" title="按住拖动工具栏">⠿</span>
           <button class="bt active" data-tool="brush" title="画笔 (B)">
             <svg viewBox="0 0 24 24" width="16" height="16"><path d="M19 3l2 2-10 10H7v-4L19 3z" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linejoin="round"/></svg>
           </button>
@@ -283,6 +307,6 @@
   <input type="file" id="assetInput" accept="image/*" multiple hidden />
   <input type="file" id="restoreInput" accept="application/json,.json" hidden />
 
-  <script src="app.js?v=20261202g"></script>
+  <script src="app.js?v=20261203k"></script>
 </body>
 </html>
