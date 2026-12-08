@@ -23,3 +23,5 @@ finetune_demo/outputs/
 
 ### Trae HTML 分享包缓存（预览时自动生成，不进仓库）
 .trae-html-share-packages/
+### 旧版单文件存档备份（分文件存储后仅作本地备份，不入库）
+panel/data/workspace.legacy.json
