@@ -1998,3 +1998,66 @@ kbd {
   padding: 1px 4px;
   outline: none;
 }
+
+/* ---------------------- 跳转锚点（跨画板按钮） ---------------------- */
+.jump-picker .jump-search {
+  margin: 8px 10px 6px;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 12px;
+  border: 1px solid #d8d4ca;
+  border-radius: 7px;
+  background: #fff;
+  outline: none;
+}
+.jump-board {
+  padding: 8px 10px 4px;
+  font-size: 11px;
+  color: #8a8676;
+  letter-spacing: .3px;
+}
+.jump-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: none;
+  padding: 6px 10px;
+  font: inherit;
+  font-size: 13px;
+  color: #1c2130;
+  cursor: pointer;
+  border-radius: 6px;
+}
+.jump-item:hover { background: #f1ece0; }
+.jump-item .jump-dot { margin-right: 4px; }
+.jump-item .jump-page {
+  font-style: normal;
+  font-size: 10px;
+  color: #2b6cb0;
+  background: #e8f0fe;
+  border-radius: 4px;
+  padding: 0 4px;
+  margin-left: 6px;
+}
+
+.el-anchorlink .el-inner {
+  background: #eaf2ff;
+  border: 1px solid #cfe0ff;
+  border-radius: 8px;
+  box-shadow: 0 2px 8px -4px rgba(43, 108, 176, .5);
+}
+.el-anchorlink .body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 0 8px;
+  color: #2b6cb0;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}

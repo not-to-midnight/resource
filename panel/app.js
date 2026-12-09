@@ -196,6 +196,8 @@
           bold: !!e.bold,
           italic: !!e.italic,
           bordered: !!e.bordered,
+          targetBoardId: e.targetBoardId || null,
+          targetAnchorId: e.targetAnchorId || null,
           align: e.align || 'left'
         };
       }) : [];
@@ -2005,6 +2007,15 @@
       img.alt = '';
       img.draggable = false;
       inner.appendChild(img);
+    } else if (el.type === 'anchorlink') {
+      /* 跳转按钮：点一下跳到它指向的锚点（可以跨画板/跨页） */
+      var linkBody = document.createElement('div');
+      linkBody.className = 'body';
+      linkBody.textContent = el.text || '跳转';
+      linkBody.style.fontSize = el.fontSize + 'px';
+      linkBody.style.color = '#2b6cb0';
+      linkBody.style.fontWeight = '600';
+      inner.appendChild(linkBody);
     } else {
       var body = document.createElement('div');
       body.className = 'body';
@@ -2100,6 +2111,10 @@
       body.style.fontStyle = el.italic ? 'italic' : 'normal';
       body.style.textAlign = el.align || 'left';
       if (el.type === 'text') body.style.color = el.color;
+      if (el.type === 'anchorlink') {
+        body.style.color = '#2b6cb0';
+        if (body.textContent !== (el.text || '')) body.textContent = el.text || '';
+      }
     }
     if (el.type === 'shape') {
       var shape = n.querySelector('svg > rect, svg > ellipse, svg > line');
@@ -2201,13 +2216,18 @@
         '<button data-sb="plus" title="增大字号">＋</button></div>' +
         '<div class="sb-sep"></div>';
 
-      var colors = el.type === 'text' ? TEXT_COLORS : STICKY_COLORS;
-      html += '<div class="sb-group">';
-      colors.forEach(function (c) {
-        html += '<button class="swatch' + (c === el.color ? ' active' : '') + '" data-color="' + c +
-          '" style="background:' + c + '" title="颜色"></button>';
-      });
-      html += '</div><div class="sb-sep"></div>';
+      if (el.type !== 'anchorlink') {
+        var colors = el.type === 'text' ? TEXT_COLORS : STICKY_COLORS;
+        html += '<div class="sb-group">';
+        colors.forEach(function (c) {
+          html += '<button class="swatch' + (c === el.color ? ' active' : '') + '" data-color="' + c +
+            '" style="background:' + c + '" title="颜色"></button>';
+        });
+        html += '</div><div class="sb-sep"></div>';
+      }
+      if (el.type === 'anchorlink') {
+        html += '<div class="sb-group"><button data-sb="retarget" title="重新选择跳转目标">改目标</button></div><div class="sb-sep"></div>';
+      }
     }
     html += '<button data-sb="dup" title="复制">复制</button>' +
       '<button data-sb="del" class="danger" title="删除">删除</button>';
@@ -2256,6 +2276,8 @@
       renderSelbar(); renderFloatingTextBar();
     } else if (act === 'dup') {
       duplicateSelected();
+    } else if (act === 'retarget') {
+      openJumpPicker();
     } else if (act === 'del') {
       removeSelected();
     }
@@ -2638,6 +2660,10 @@
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       if (!moved) {
+        if (el.type === 'anchorlink') {
+          openAnchorTarget(el.targetBoardId, el.targetAnchorId);
+          return;
+        }
         if (el.type !== 'image') {
           var sameTap = lastTap.id === el.id && (Date.now() - lastTap.t) < 360;
           if (sameTap) {
@@ -3979,7 +4005,7 @@
       shapeLbl.textContent = pendingShape ? (shapeNames[pendingShape] || '图形') : '图形';
     }
   }
-  var PALETTE_ROOT = '<button data-tool="text">文字</button><button data-tool="sticky">便签</button><button data-tool="tag">标签</button><button data-tool="image">图片</button><button data-tool="shape">图形 ▸</button><button data-tool="brush">画笔</button><button data-tool="lasso">套索</button><button data-tool="anchor">锚点</button><button data-tool="bg">背景</button><button data-tool="assets">截图库</button>';
+  var PALETTE_ROOT = '<button data-tool="text">文字</button><button data-tool="sticky">便签</button><button data-tool="tag">标签</button><button data-tool="jump">跳转锚点</button><button data-tool="image">图片</button><button data-tool="shape">图形 ▸</button><button data-tool="brush">画笔</button><button data-tool="lasso">套索</button><button data-tool="anchor">锚点</button><button data-tool="bg">背景</button><button data-tool="assets">截图库</button>';
   var PALETTE_SHAPES = '<button data-shape="rect">矩形</button><button data-shape="ellipse">圆形</button><button data-shape="line">直线</button><button data-shape="arrow">箭头</button>';
 
   var contextSubTimer = null;
@@ -4166,6 +4192,7 @@
     else if (tool === 'bg') $('#bgBtn').click();
     else if (tool === 'assets') $('#assetsOpen').click();
     else if (tool === 'anchor') openAnchorPanel();
+    else if (tool === 'jump') openJumpPicker();
   });
   /* 画布区域一律屏蔽浏览器原生右键菜单；capture 阶段执行，避免被其他处理器中断 */
   function blockNativeContextMenu(e) {
@@ -4786,6 +4813,143 @@
     document.getElementById('anchorAdd').addEventListener('click', function () { addAnchorAtView(null); });
     document.getElementById('anchorGroup').addEventListener('click', function () { addAnchorGroup(null); });
     document.getElementById('anchorClose').addEventListener('click', closeAnchorPanel);
+  }
+
+  /* ---------------------- 跳转锚点按钮（跨画板） ---------------------- */
+
+  var jumpPicker = $('#jumpPicker');
+  var jumpList = $('#jumpList');
+  var jumpSearch = $('#jumpSearch');
+
+  function closeJumpPicker() { if (jumpPicker) jumpPicker.hidden = true; }
+
+  /* 收集所有画板里的叶子锚点（分组不是锚点） */
+  function collectAnchorLeaves() {
+    var out = [];
+    state.boards.forEach(function (b) {
+      (function walk(list, depth) {
+        (list || []).forEach(function (n) {
+          if (Array.isArray(n.children)) walk(n.children, depth + 1);
+          else out.push({ board: b, node: n, depth: depth });
+        });
+      })(b.anchors || [], 0);
+    });
+    return out;
+  }
+
+  function renderJumpPicker() {
+    if (!jumpList) return;
+    var q = (jumpSearch && jumpSearch.value || '').trim().toLowerCase();
+    var all = collectAnchorLeaves();
+    var html = '';
+    var lastBoard = null;
+    var shown = 0;
+    all.forEach(function (it) {
+      var title = (it.node.name || '') + ' ' + (it.board.name || '');
+      if (q && title.toLowerCase().indexOf(q) < 0) return;
+      if (it.board.id !== lastBoard) {
+        html += '<div class="jump-board">' + esc(it.board.name) + (it.board.mode === 'infinite' ? ' · 无限' : ' · 有限') + '</div>';
+        lastBoard = it.board.id;
+      }
+      var page = '';
+      if (it.board.mode === 'finite' && Array.isArray(it.board.pages) && it.node.pageId) {
+        for (var i = 0; i < it.board.pages.length; i++) {
+          if (it.board.pages[i].id === it.node.pageId) { page = 'P' + (i + 1); break; }
+        }
+      }
+      html += '<button class="jump-item" data-bid="' + it.board.id + '" data-aid="' + it.node.id + '" style="padding-left:' + (10 + it.depth * 12) + 'px">' +
+        '<span class="jump-dot">📍</span>' + esc(it.node.name || '锚点') + (page ? '<em class="jump-page">' + page + '</em>' : '') + '</button>';
+      shown++;
+    });
+    jumpList.innerHTML = html || '<div class="anchor-empty">还没有锚点。先到目标位置打开「锚点」→「＋ 锚点」。</div>';
+  }
+
+  function openJumpPicker() {
+    if (!jumpPicker) return;
+    closeAnchorPanel();
+    jumpPicker.hidden = false;
+    if (jumpSearch) { jumpSearch.value = ''; }
+    renderJumpPicker();
+    if (jumpSearch) jumpSearch.focus();
+  }
+
+  /* 跳到指定画板里的锚点（会自动切换画板/翻页） */
+  function openAnchorTarget(boardId, anchorId) {
+    var b = null;
+    for (var i = 0; i < state.boards.length; i++) if (state.boards[i].id === boardId) b = state.boards[i];
+    if (!b) { toast('目标画板已不存在'); return; }
+    var found = findAnchor(b.anchors || [], anchorId);
+    if (!found || Array.isArray(found.node.children)) { toast('目标锚点已不存在'); return; }
+    if (state.activeBoardId !== b.id) switchBoard(b.id);
+    jumpToAnchor(found.node);
+    toast('已跳转：' + found.node.name);
+  }
+
+  /* 在当前视野放一个跳转按钮 */
+  function createJumpButton(boardId, anchorId) {
+    var b = null;
+    for (var i = 0; i < state.boards.length; i++) if (state.boards[i].id === boardId) b = state.boards[i];
+    if (!b) return;
+    var found = findAnchor(b.anchors || [], anchorId);
+    if (!found || Array.isArray(found.node.children)) return;
+    /* 已选中一个跳转按钮时，「改目标」直接改它 */
+    var cur = selectedEl();
+    if (cur && cur.type === 'anchorlink') {
+      pushHistory();
+      cur.targetBoardId = b.id;
+      cur.targetAnchorId = found.node.id;
+      cur.text = '↗ ' + (found.node.name || '锚点');
+      syncNode(cur);
+      markDirty();
+      renderSelbar();
+      closeJumpPicker();
+      toast('已改为跳转：' + found.node.name);
+      return;
+    }
+    var scale = currentBoard().view.scale || 1;
+    var c = centerOfViewport();
+    var w = Math.round(170 / scale);
+    var h = Math.round(38 / scale);
+    var el = {
+      id: uid(),
+      type: 'anchorlink',
+      x: Math.round(c.x - w / 2),
+      y: Math.round(c.y - h / 2),
+      w: w,
+      h: h,
+      text: '↗ ' + (found.node.name || '锚点'),
+      fontSize: Math.max(9, Math.round(14 / scale)),
+      color: '#2b6cb0',
+      bold: true,
+      italic: false,
+      align: 'center',
+      targetBoardId: b.id,
+      targetAnchorId: found.node.id
+    };
+    pushHistory();
+    currentBoard().elements.push(el);
+    renderCanvas();
+    select(el.id);
+    markDirty();
+    closeJumpPicker();
+    toast('已添加跳转按钮：' + found.node.name);
+  }
+
+  if (jumpList) {
+    jumpList.addEventListener('click', function (e) {
+      var item = e.target.closest('.jump-item');
+      if (!item) return;
+      createJumpButton(item.dataset.bid, item.dataset.aid);
+    });
+  }
+  if (jumpSearch) jumpSearch.addEventListener('input', renderJumpPicker);
+  var anchorLinkBtn = $('#anchorLinkBtn');
+  if (anchorLinkBtn) anchorLinkBtn.addEventListener('click', function () {
+    if (jumpPicker && !jumpPicker.hidden) closeJumpPicker();
+    else openJumpPicker();
+  });
+  if (jumpPicker) {
+    document.getElementById('jumpClose').addEventListener('click', closeJumpPicker);
   }
 
   /* ------------------------------ init ------------------------------ */
