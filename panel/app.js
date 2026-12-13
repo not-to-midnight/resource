@@ -5,6 +5,17 @@
   var TEXT_COLORS = ['#1c2130', '#4a5468', '#2b6cb0', '#b5442b', '#2f855a', '#7c4d9e'];
   var STICKY_COLORS = ['#fff3bf', '#ffdfe0', '#dff5e1', '#dfeaff', '#f2e4ff', '#ffe9d5'];
 
+  /* 记住上一次用过的文字颜色，新建文字时直接沿用 */
+  var LAST_TEXT_COLOR_KEY = 'panel-last-text-color';
+  var lastTextColor = (function () {
+    try { return localStorage.getItem(LAST_TEXT_COLOR_KEY) || TEXT_COLORS[0]; } catch (e) { return TEXT_COLORS[0]; }
+  })();
+  function rememberTextColor(c) {
+    if (typeof c !== 'string' || !c) return;
+    lastTextColor = c;
+    try { localStorage.setItem(LAST_TEXT_COLOR_KEY, c); } catch (e) { /* ignore */ }
+  }
+
   var $ = function (s, r) { return (r || document).querySelector(s); };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
 
@@ -392,6 +403,21 @@
     }).catch(function () { return null; });
   }
   var mirrorLast = 0;
+  var mirrorSig = '';
+  /* 内容签名：内容没变就不重复序列化/写镜像，减少大存档带来的内存抖动 */
+  function mirrorSignature() {
+    var parts = [];
+    state.boards.forEach(function (b) { parts.push(b.id + ':' + (b.updatedAt || 0)); });
+    parts.push('m' + ((state.memos || []).length));
+    parts.push('a' + ((state.anchorsUpdatedAt) || 0));
+    return parts.join('|');
+  }
+  function mirrorPayload(force) {
+    var sig = mirrorSignature();
+    if (!force && sig === mirrorSig) return null;
+    mirrorSig = sig;
+    return serverSnapshot();
+  }
   function scheduleMirror() {
     if (!canMirror) return;
     /* 节流而不是防抖：连续打字时也保证每 1.2s 至少落一次本机镜像 */
@@ -399,18 +425,21 @@
     clearTimeout(mirrorTimer);
     if (wait === 0) {
       mirrorLast = t;
-      mirrorWrite({ id: 'current', payload: serverSnapshot(), savedAt: t });
+      var p = mirrorPayload(false);
+      if (p) mirrorWrite({ id: 'current', payload: p, savedAt: t });
     } else {
       mirrorTimer = setTimeout(function () {
         mirrorLast = now();
-        mirrorWrite({ id: 'current', payload: serverSnapshot(), savedAt: mirrorLast });
+        var p2 = mirrorPayload(false);
+        if (p2) mirrorWrite({ id: 'current', payload: p2, savedAt: mirrorLast });
       }, wait);
     }
   }
   function saveMirrorNow() {
     if (!canMirror) return;
     clearTimeout(mirrorTimer);
-    mirrorWrite({ id: 'current', payload: serverSnapshot(), savedAt: now() });
+    var p = mirrorPayload(false);
+    if (p) mirrorWrite({ id: 'current', payload: p, savedAt: now() });
   }
 
   function safeState(p) {
@@ -477,9 +506,25 @@
     serverSync.timer = setTimeout(serverFlush, 400);
   }
 
+  var lastSavedSig = '';
+  /* 存档内容签名：内容没变就跳过序列化上传（大存档 8MB 时能省下大量内存抖动） */
+  function stateSignature() {
+    var parts = [];
+    state.boards.forEach(function (b) {
+      parts.push(b.id + ':' + (b.updatedAt || 0) + ':' + ((b.elements || []).length) + ':' + ((b.pages || []).length));
+    });
+    (state.trashed || []).forEach(function (b) { parts.push('t' + b.id + ':' + (b.updatedAt || 0)); });
+    (state.folders || []).forEach(function (f) { parts.push('f' + f.id + ':' + (f.name || '') + ':' + (f.parentId || '')); });
+    (state.memos || []).forEach(function (m) { parts.push('m' + m.id + ':' + (m.done ? 1 : 0) + ':' + (m.text || '').length); });
+    parts.push('a' + state.activeBoardId);
+    return parts.join('|');
+  }
+
   function serverFlush() {
     if (!serverSync.ready || !serverSync.loaded) return;
     if (serverSync.busy) { serverSync.again = true; return; }
+    var flushSig = stateSignature();
+    if (flushSig === lastSavedSig) return;
     serverSync.busy = true;
     setSaveState('保存中…', 'saving');
     var list = [];
@@ -527,6 +572,7 @@
         }, wait);
       } else {
         serverSync.fails = 0;
+        lastSavedSig = flushSig;
         setSaveState('已保存 ' + hhmm());
         saveMirrorNow();
         announceSave();
@@ -652,10 +698,34 @@
     return state.boards[0];
   }
 
+  /* 大图（data: 内联 base64）不复制进每份撤销快照：
+     快照里只放一个占位符，真实字符串存在 srcPool 里共享一份，
+     否则每份快照都会复制几 MB 的图片内容，几十份就把内存顶爆 */
+  var srcPool = {};
+  var srcKeys = {};
+  var srcSeq = 0;
+  function poolSrc(src) {
+    if (srcKeys[src]) return srcKeys[src];
+    var k = '§img' + (++srcSeq);
+    srcKeys[src] = k;
+    srcPool[k] = src;
+    return k;
+  }
+  function expandSrc(el) {
+    if (el && typeof el.src === 'string' && el.src.indexOf('§img') === 0) {
+      el.src = srcPool[el.src] || '';
+    }
+  }
+  function expandSrcAll(list) {
+    (list || []).forEach(function (el) { expandSrc(el); });
+  }
+
   function snapshotJSON() {
     /* 视图位置和缩放不属于内容编辑，不进入撤销历史 */
     return JSON.stringify({ boards: boardsForStore(), trashed: storeBoards(state.trashed), folders: state.folders || [] }, function (key, value) {
-      return key === 'view' ? undefined : value;
+      if (key === 'view') return undefined;
+      if (key === 'src' && typeof value === 'string' && value.length > 1024) return poolSrc(value);
+      return value;
     });
   }
 
@@ -669,6 +739,12 @@
     if (!state.boards.length) return;
     state.boards.forEach(function (b) {
       b.view = views[b.id] || { x: 60, y: 60, scale: 1 };
+      expandSrcAll(b.elements);
+      (b.pages || []).forEach(function (p) { expandSrcAll(p.elements); });
+    });
+    state.trashed.forEach(function (b) {
+      expandSrcAll(b.elements);
+      (b.pages || []).forEach(function (p) { expandSrcAll(p.elements); });
     });
     if (!state.boards.some(function (b) { return b.id === state.activeBoardId; })) {
       state.activeBoardId = state.boards[0].id;
@@ -689,11 +765,26 @@
     });
   }
 
+  /* 撤销栈按「字符总量」限流：存档里有大图时会到 8MB+，
+     固定存 60 份会把内存吃到 1GB 以上（就是浏览器 OOM 的原因） */
+  var HISTORY_MAX_ENTRIES = 30;
+  var HISTORY_MAX_CHARS = 12 * 1024 * 1024;
+  var HISTORY_MIN_ENTRIES = 3;
+
+  function trimStack(stack) {
+    var total = 0;
+    for (var i = 0; i < stack.length; i++) total += stack[i].length;
+    while (stack.length > HISTORY_MAX_ENTRIES ||
+           (total > HISTORY_MAX_CHARS && stack.length > HISTORY_MIN_ENTRIES)) {
+      total -= stack.shift().length;
+    }
+  }
+
   function pushHistory() {
     var snap = snapshotJSON();
     if (history[history.length - 1] === snap) return;
     history.push(snap);
-    if (history.length > 60) history.shift();
+    trimStack(history);
     future.length = 0;
     updateHistoryBtns();
   }
@@ -701,6 +792,7 @@
   function undo() {
     if (!history.length) return;
     future.push(snapshotJSON());
+    trimStack(future);
     applySnapshot(history.pop());
     selection = null;
     editingId = null;
@@ -712,6 +804,7 @@
   function redo() {
     if (!future.length) return;
     history.push(snapshotJSON());
+    trimStack(history);
     applySnapshot(future.pop());
     selection = null;
     editingId = null;
@@ -2189,7 +2282,7 @@
     else if (target.dataset.style === 'italic') el.italic = !el.italic;
     else if (target.dataset.style === 'boxed') el.bordered = !el.bordered;
     else if (target.dataset.style === 'align') el.align = target.dataset.value;
-    else if (target.dataset.textColor) el.color = target.value;
+    else if (target.dataset.textColor) { el.color = target.value; rememberTextColor(target.value); }
     else return;
     pushHistory(); syncNode(el); markDirty(); renderSelbar(); renderFloatingTextBar();
   }
@@ -2239,7 +2332,7 @@
   selbar.addEventListener('pointerdown', function (e) { if (e.target.closest('button, input')) e.preventDefault(); });
   selbar.addEventListener('input', function (e) {
     var el = selectedEl(); if (!el) return;
-    if (e.target.matches('[data-text-color]')) el.color = e.target.value;
+    if (e.target.matches('[data-text-color]')) { el.color = e.target.value; rememberTextColor(e.target.value); }
     else if (e.target.dataset.style === 'stroke' || e.target.dataset.style === 'fill') el[e.target.dataset.style] = e.target.value;
     else if (e.target.dataset.style === 'lineWidth') el.lineWidth = Number(e.target.value) || 2;
     else return;
@@ -2261,6 +2354,7 @@
     if (btn.dataset.color) {
       pushHistory();
       el.color = btn.dataset.color;
+      if (el.type === 'text') rememberTextColor(el.color);
       syncNode(el);
       markDirty();
       renderSelbar(); renderFloatingTextBar();
@@ -2302,10 +2396,11 @@
     toast('已复制' + typeLabel(el));
     return true;
   }
-  function pasteElement() {
-    if (!elClipboard) return false;
+  function pasteElement(data) {
+    var src = data || elClipboard;
+    if (!src) return false;
     pushHistory();
-    var el = JSON.parse(JSON.stringify(elClipboard));
+    var el = JSON.parse(JSON.stringify(src));
     el.id = uid();
     el.x = (Number(el.x) || 0) + 24;
     el.y = (Number(el.y) || 0) + 24;
@@ -2314,6 +2409,34 @@
     select(el.id);
     markDirty();
     toast('已粘贴' + typeLabel(el));
+    return true;
+  }
+
+  /* 把剪贴板里的外部文字粘成一个文字元素 */
+  function pastePlainText(text) {
+    var t = String(text || '');
+    if (!t.trim()) return false;
+    pushHistory();
+    var scale = currentBoard().view.scale || 1;
+    var c = centerOfViewport();
+    var w = Math.round(520 / scale);
+    var h = Math.round(90 / scale);
+    var el = {
+      id: uid(),
+      type: 'text',
+      x: Math.round(c.x - w / 2),
+      y: Math.round(c.y - h / 2),
+      w: w,
+      h: h,
+      text: t,
+      fontSize: Math.max(6, Math.round(18 / scale)),
+      color: lastTextColor
+    };
+    currentBoard().elements.push(el);
+    renderCanvas();
+    select(el.id);
+    markDirty();
+    toast('已粘贴文字');
     return true;
   }
 
@@ -2375,7 +2498,7 @@
       x: Math.round(x), y: Math.round(y),
       w: Math.max(80, Math.round(320 / scale)),
       h: Math.max(24, Math.round(86 / scale)),
-      text: '', fontSize: Math.max(6, Math.round(20 / scale)), color: '#1c2130'
+      text: '', fontSize: Math.max(6, Math.round(20 / scale)), color: lastTextColor
     };
     currentBoard().elements.push(el);
     renderCanvas();
@@ -2483,7 +2606,7 @@
     Promise.all(list.map(function (f) { var a = { id: uid(), name: f.name || ('截图-' + dateStr()), type: f.type, folderId: folderId || null, createdAt: now(), blob: f }; return assetTx('assets', 'readwrite', function (s) { return s.put(a); }); })).then(function () { renderAssets(); toast('已保存到截图库'); });
   }
   function insertAsset(id, point) {
-    assetTx('assets', 'readonly', function (s) { return s.get(id); }).then(function (a) { if (!a) return; return loadImage(URL.createObjectURL(a.blob)).then(function (img) { var p = point || centerOfViewport(), s = imageDisplaySize(img.width, img.height), w = s.w, h = s.h; pushHistory(); currentBoard().elements.push({ id: uid(), type: 'image', assetId: id, src: '', x: p.x - w / 2, y: p.y - h / 2, w: w, h: h, text: '', fontSize: 16, color: '#1c2130' }); renderCanvas(); markDirty(); }); });
+    assetTx('assets', 'readonly', function (s) { return s.get(id); }).then(function (a) { if (!a) return; var tmpUrl = URL.createObjectURL(a.blob); return loadImage(tmpUrl).then(function (img) { var p = point || centerOfViewport(), s = imageDisplaySize(img.width, img.height), w = s.w, h = s.h; pushHistory(); currentBoard().elements.push({ id: uid(), type: 'image', assetId: id, src: '', x: p.x - w / 2, y: p.y - h / 2, w: w, h: h, text: '', fontSize: 16, color: '#1c2130' }); renderCanvas(); markDirty(); URL.revokeObjectURL(tmpUrl); }); });
   }
   function readFile(file) {
     return new Promise(function (resolve, reject) {
@@ -4288,12 +4411,17 @@
     }, 0);
   }, true);
 
-  /* paste images */
+  /* paste：优先使用系统剪贴板（图片 / 外部文字），
+     只有系统剪贴板没有可用内容时才用画板内部复制的元素 */
+  var lastPasteAt = 0;
+  var pasteKeyAt = 0;
   document.addEventListener('paste', function (e) {
+    lastPasteAt = now();
     if (document.activeElement && document.activeElement.isContentEditable) return;
-    var items = e.clipboardData && e.clipboardData.items;
-    if (!items) return;
+    var cd = e.clipboardData;
+    if (!cd) return;
     var files = [];
+    var items = cd.items || [];
     for (var i = 0; i < items.length; i++) {
       if (items[i].type && items[i].type.indexOf('image/') === 0) {
         var f = items[i].getAsFile();
@@ -4303,6 +4431,28 @@
     if (files.length) {
       e.preventDefault();
       addImages(files);
+      return;
+    }
+    var text = '';
+    try { text = cd.getData('text/plain') || ''; } catch (err) { text = ''; }
+    /* 画板里 Ctrl+C 写进剪贴板的是带 panelElement 的 JSON */
+    var marker = text.indexOf('{"panelElement"');
+    if (marker >= 0 && marker < 2) {
+      e.preventDefault();
+      var data = null;
+      try { data = JSON.parse(text).panelElement; } catch (err2) { data = null; }
+      if (data) { elClipboard = data; pasteElement(data); }
+      else if (elClipboard) pasteElement();
+      return;
+    }
+    if (text.trim()) {
+      e.preventDefault();
+      pastePlainText(text);
+      return;
+    }
+    if (elClipboard) {
+      e.preventDefault();
+      pasteElement();
     }
   });
 
@@ -4391,7 +4541,14 @@
     }
 
     if (mod && e.key.toLowerCase() === 'v') {
-      if (elClipboard) { e.preventDefault(); pasteElement(); }
+      if (!elClipboard) return;
+      /* 不在这里直接粘贴：先让原生 paste 事件判断系统剪贴板里是不是图片/外部文字，
+         如果 paste 事件没触发，再回退到画板内部复制的元素 */
+      pasteKeyAt = now();
+      setTimeout(function () {
+        if (lastPasteAt >= pasteKeyAt) return;
+        if (elClipboard) pasteElement();
+      }, 200);
       return;
     }
 
