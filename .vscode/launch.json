@@ -4,7 +4,44 @@
     // 欲了解更多信息，请访问: https://go.microsoft.com/fwlink/?linkid=830387
     "version": "0.2.0",
     "configurations": [
-    
+        {
+            "name": "dsh: web 真实启动",
+            "type": "node",
+            "request": "launch",
+            "runtimeExecutable": "C:\\Users\\Admin\\tools\\node24\\node.exe",
+            "runtimeArgs": ["--import", "tsx"],
+            "program": "c:\\Users\\Admin\\resource\\demo\\deepseek-harness\\apps\\cli\\src\\bin.ts",
+            "args": ["--profile", "web"],
+            "cwd": "c:\\Users\\Admin\\resource\\demo\\deepseek-harness",
+            "console": "integratedTerminal",
+            "skipFiles": ["<node_internals>/**"],
+            "autoAttachChildProcesses": true,
+            "outFiles": [],
+            "sourceMaps": true
+        },
+        {
+            "name": "dsh: dump-config (web)",
+            "type": "node",
+            "request": "launch",
+            "runtimeExecutable": "C:\\Users\\Admin\\tools\\node24\\node.exe",
+            "runtimeArgs": ["--import", "tsx"],
+            "program": "c:\\Users\\Admin\\resource\\demo\\deepseek-harness\\apps\\cli\\src\\bin.ts",
+            "args": ["--profile", "web", "--dump-config"],
+            "cwd": "c:\\Users\\Admin\\resource\\demo\\deepseek-harness",
+            "console": "integratedTerminal",
+            "skipFiles": ["<node_internals>/**"]
+        },
+        {
+            "name": "dsh: loader 最小复现",
+            "type": "node",
+            "request": "launch",
+            "runtimeExecutable": "C:\\Users\\Admin\\tools\\node24\\node.exe",
+            "runtimeArgs": ["--import", "tsx"],
+            "program": "c:\\Users\\Admin\\resource\\demo\\deepseek-harness\\.tmp-debug\\run.ts",
+            "cwd": "c:\\Users\\Admin\\resource\\demo\\deepseek-harness",
+            "console": "integratedTerminal",
+            "skipFiles": ["<node_internals>/**"]
+        },
         {
             "name": "Python Debugger: Current File",
             "type": "debugpy",

@@ -87,44 +87,73 @@ class Handler(SimpleHTTPRequestHandler):
         length = int(self.headers.get('Content-Length') or 0)
         return self.rfile.read(length) if length else b''
 
-    def _load_all(self):
-        """返回 {payload, assets, assetFolders}；优先分文件结构，其次旧版单文件。"""
-        meta = read_json(META_FILE)
-        if isinstance(meta, dict):
-            boards = []
-            for bid in meta.get('boardIds') or []:
-                b = read_json(os.path.join(BOARD_DIR, safe_id(bid) + '.json'))
-                if isinstance(b, dict):
-                    boards.append(b)
-            trashed = []
-            for bid in meta.get('trashedIds') or []:
-                b = read_json(os.path.join(TRASH_DIR, safe_id(bid) + '.json'))
-                if isinstance(b, dict):
-                    trashed.append(b)
-            return {
-                'payload': {
-                    'boards': boards,
-                    'trashed': trashed,
-                    'folders': meta.get('folders') or [],
-                    'activeBoardId': meta.get('activeBoardId'),
-                    'memos': meta.get('memos'),
-                },
-                'assets': meta.get('assets') or [],
-                'assetFolders': meta.get('assetFolders') or [],
-            }
-        legacy = read_json(LEGACY_FILE)
-        if isinstance(legacy, dict):
-            return legacy
-        return None
+    def _stream_split(self, meta):
+        encoder = json.JSONEncoder(ensure_ascii=False)
+        write = self.wfile.write
+
+        def write_value(value):
+            # 合并小片段，且不把单个长字符串一次性转成 UTF-8 bytes。
+            batch = bytearray()
+            for part in encoder.iterencode(value):
+                for start in range(0, len(part), 8192):
+                    batch.extend(part[start:start + 8192].encode('utf-8', 'backslashreplace'))
+                    if len(batch) >= 32768:
+                        write(batch)
+                        batch.clear()
+            if batch:
+                write(batch)
+
+        def write_boards(directory, ids):
+            first = True
+            # 保留旧读取逻辑接受的可迭代索引；非可迭代索引视为空。
+            if not isinstance(ids, (list, dict, str)):
+                return
+            for bid in ids:
+                board = read_json(os.path.join(directory, safe_id(bid) + '.json'))
+                if isinstance(board, dict):
+                    if not first:
+                        write(b',')
+                    write_value(board)
+                    first = False
+                del board
+
+        try:
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            # 处理器使用 HTTP/1.0；长度未知时用连接关闭分帧，不使用 chunked。
+            self.send_header('Connection', 'close')
+            self.end_headers()
+            write(b'{"payload":{"boards":[')
+            write_boards(BOARD_DIR, meta.get('boardIds'))
+            write(b'],"trashed":[')
+            write_boards(TRASH_DIR, meta.get('trashedIds'))
+            write(b'],"folders":')
+            write_value(meta.get('folders') or [])
+            write(b',"activeBoardId":')
+            write_value(meta.get('activeBoardId'))
+            write(b',"memos":')
+            write_value(meta.get('memos'))
+            write(b'},"assets":')
+            write_value(meta.get('assets') or [])
+            write(b',"assetFolders":')
+            write_value(meta.get('assetFolders') or [])
+            write(b'}')
+        except ConnectionError:
+            # 客户端已断开，不再读后续分片。
+            return
 
     def do_GET(self):
         path = urllib.parse.urlparse(self.path).path
         if path == '/api/data':
-            obj = self._load_all()
-            if not obj:
-                self._json(404, {'error': 'no data'})
+            meta = read_json(META_FILE)
+            if isinstance(meta, dict):
+                self._stream_split(meta)
                 return
-            self._json(200, obj)
+            legacy = read_json(LEGACY_FILE)
+            if isinstance(legacy, dict) and legacy:
+                self._json(200, legacy)
+            else:
+                self._json(404, {'error': 'no data'})
             return
         super().do_GET()
 

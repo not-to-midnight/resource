@@ -351,6 +351,36 @@ input { font: inherit; }
   padding: 3px 6px;
 }
 
+.side-data {
+  margin-top: 7px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.side-data button {
+  height: 30px;
+  padding: 0 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 12px;
+  color: #8f98ad;
+  border: 1px solid rgba(255, 255, 255, .09);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, .03);
+  transition: all .15s ease;
+}
+
+.side-data button:hover {
+  color: #e2e7f1;
+  background: rgba(109, 139, 255, .14);
+  border-color: rgba(109, 139, 255, .32);
+}
+
+.side-data button:active { transform: translateY(1px); }
+
 .trash-card { max-width: 520px; }
 .trash-tip { margin: -6px 0 14px; font-size: 12px; color: #6b7280; }
 .trash-list { display: grid; gap: 8px; max-height: 46vh; overflow: auto; }

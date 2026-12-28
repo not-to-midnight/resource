@@ -21,6 +21,9 @@ __pycache__/
 ### Fine-tune 产物（权重文件很大，不入库）
 finetune_demo/outputs/
 
+### demo 目录（本地实验脚本、依赖与大数据，不入库）
+demo/
+
 ### Trae HTML 分享包缓存（预览时自动生成，不进仓库）
 .trae-html-share-packages/
 ### 旧版单文件存档备份（分文件存储后仅作本地备份，不入库）

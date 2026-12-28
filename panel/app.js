@@ -49,7 +49,8 @@
   var floatingTextBar = $('#floatingTextBar');
   var shapeStyle = { stroke: '#1c2130', fill: 'transparent', lineWidth: 2 };
   var contextMenuTimer = null;
-  var assetUrls = {};
+  var assetUrls = Object.create(null);
+  var assetUrlPending = Object.create(null);
   var assetDbPromise = null;
 
   var state;
@@ -646,11 +647,21 @@
         canMirror = true;
         finishBoot();
         renderAll();
-        if (typeof renderAssets === 'function') renderAssets();
         if (sp) {
           toast(useMirror ? '已恢复本机较新的修改，并写回存档' : '已从 panel/data 载入存档');
           setSaveState('已保存');
-          serverFlush();
+          if (useMirror) serverFlush();
+          else {
+            lastSavedSig = stateSignature();
+            if (!mp) scheduleMirror();
+            assetTx('assets', 'readonly', function (s) { return s.getAllKeys(); }).then(function (ids) {
+              // 磁盘已有同一份画板时不反复上传；仍补同步本机独有的素材。
+              if ((ids || []).some(function (id) { return !serverSync.known[id]; })) {
+                lastSavedSig = '';
+                serverFlush();
+              }
+            }).catch(function () {});
+          }
         } else {
           toast('未连接本地服务：已载入本机缓存，连上后会自动写回');
           setSaveState('本机缓存', 'fail');
@@ -684,9 +695,9 @@
     }, 7000);
   }
 
-  function markDirty() {
-    var b = currentBoard();
-    if (b) b.updatedAt = now();
+  function markDirty(board) {
+    var b = board || currentBoard();
+    if (b) b.updatedAt = Math.max(now(), (b.updatedAt || 0) + 1);
     scheduleMirror();
     persist();
   }
@@ -701,19 +712,37 @@
   /* 大图（data: 内联 base64）不复制进每份撤销快照：
      快照里只放一个占位符，真实字符串存在 srcPool 里共享一份，
      否则每份快照都会复制几 MB 的图片内容，几十份就把内存顶爆 */
-  var srcPool = {};
-  var srcKeys = {};
+  var srcPool = new Map();
+  var srcKeys = new Map();
   var srcSeq = 0;
-  function poolSrc(src) {
-    if (srcKeys[src]) return srcKeys[src];
-    var k = '§img' + (++srcSeq);
-    srcKeys[src] = k;
-    srcPool[k] = src;
+  var pooledChars = 0;
+  function poolSrc(src, refs) {
+    var k = srcKeys.get(src);
+    if (!k) {
+      k = '§img' + (++srcSeq);
+      srcKeys.set(src, k);
+      srcPool.set(k, { src: src, count: 0 });
+      pooledChars += src.length;
+    }
+    if (!refs.has(k)) {
+      refs.add(k);
+      srcPool.get(k).count++;
+    }
     return k;
+  }
+  function releaseSnapshot(snap) {
+    snap.refs.forEach(function (k) {
+      var entry = srcPool.get(k);
+      if (--entry.count !== 0) return;
+      pooledChars -= entry.src.length;
+      srcKeys.delete(entry.src);
+      srcPool.delete(k);
+    });
   }
   function expandSrc(el) {
     if (el && typeof el.src === 'string' && el.src.indexOf('§img') === 0) {
-      el.src = srcPool[el.src] || '';
+      var entry = srcPool.get(el.src);
+      el.src = entry ? entry.src : '';
     }
   }
   function expandSrcAll(list) {
@@ -722,17 +751,19 @@
 
   function snapshotJSON() {
     /* 视图位置和缩放不属于内容编辑，不进入撤销历史 */
-    return JSON.stringify({ boards: boardsForStore(), trashed: storeBoards(state.trashed), folders: state.folders || [] }, function (key, value) {
+    var refs = new Set();
+    var json = JSON.stringify({ boards: boardsForStore(), trashed: storeBoards(state.trashed), folders: state.folders || [] }, function (key, value) {
       if (key === 'view') return undefined;
-      if (key === 'src' && typeof value === 'string' && value.length > 1024) return poolSrc(value);
+      if (key === 'src' && typeof value === 'string' && value.length > 1024) return poolSrc(value, refs);
       return value;
     });
+    return { json: json, refs: refs };
   }
 
-  function applySnapshot(json) {
+  function applySnapshot(entry) {
     var views = {};
     state.boards.forEach(function (b) { views[b.id] = b.view; });
-    var snap = JSON.parse(json);
+    var snap = JSON.parse(entry.json);
     state.boards = snap.boards || [];
     state.trashed = Array.isArray(snap.trashed) ? snap.trashed : [];
     state.folders = Array.isArray(snap.folders) ? snap.folders : [];
@@ -765,35 +796,43 @@
     });
   }
 
-  /* 撤销栈按「字符总量」限流：存档里有大图时会到 8MB+，
-     固定存 60 份会把内存吃到 1GB 以上（就是浏览器 OOM 的原因） */
   var HISTORY_MAX_ENTRIES = 30;
   var HISTORY_MAX_CHARS = 12 * 1024 * 1024;
-  var HISTORY_MIN_ENTRIES = 3;
+  var HISTORY_IMAGE_MAX_CHARS = 48 * 1024 * 1024;
 
-  function trimStack(stack) {
-    var total = 0;
-    for (var i = 0; i < stack.length; i++) total += stack[i].length;
-    while (stack.length > HISTORY_MAX_ENTRIES ||
-           (total > HISTORY_MAX_CHARS && stack.length > HISTORY_MIN_ENTRIES)) {
-      total -= stack.shift().length;
+  function trimHistory() {
+    var total = history.concat(future).reduce(function (sum, entry) { return sum + entry.json.length; }, 0);
+    // 两个栈共用预算；大图只算一次，超过预算时仍保留最近的一步。
+    while (history.length + future.length > 1 &&
+           (history.length + future.length > HISTORY_MAX_ENTRIES || total > HISTORY_MAX_CHARS || pooledChars > HISTORY_IMAGE_MAX_CHARS)) {
+      var oldest = (history.length >= future.length ? history : future).shift();
+      total -= oldest.json.length;
+      releaseSnapshot(oldest);
     }
   }
 
   function pushHistory() {
     var snap = snapshotJSON();
-    if (history[history.length - 1] === snap) return;
-    history.push(snap);
-    trimStack(history);
+    var previous = history[history.length - 1];
+    if (previous && previous.json === snap.json) {
+      releaseSnapshot(snap);
+      if (!future.length) return;
+    } else {
+      history.push(snap);
+    }
+    future.forEach(releaseSnapshot);
     future.length = 0;
+    trimHistory();
     updateHistoryBtns();
   }
 
   function undo() {
     if (!history.length) return;
     future.push(snapshotJSON());
-    trimStack(future);
-    applySnapshot(history.pop());
+    var entry = history.pop();
+    applySnapshot(entry);
+    releaseSnapshot(entry);
+    trimHistory();
     selection = null;
     editingId = null;
     renderAll();
@@ -804,8 +843,10 @@
   function redo() {
     if (!future.length) return;
     history.push(snapshotJSON());
-    trimStack(history);
-    applySnapshot(future.pop());
+    var entry = future.pop();
+    applySnapshot(entry);
+    releaseSnapshot(entry);
+    trimHistory();
     selection = null;
     editingId = null;
     renderAll();
@@ -2045,7 +2086,12 @@
   function assetTx(store, mode, action) { return assetDb().then(function (db) { return new Promise(function (resolve, reject) { var tx = db.transaction(store, mode), req = action(tx.objectStore(store)); req.onsuccess = function () { resolve(req.result); }; req.onerror = function () { reject(req.error); }; }); }); }
   function loadAssetUrl(id, callback) {
     if (assetUrls[id]) { callback(assetUrls[id]); return; }
-    assetTx('assets', 'readonly', function (s) { return s.get(id); }).then(function (a) { if (!a) return; assetUrls[id] = URL.createObjectURL(a.blob); callback(assetUrls[id]); });
+    if (!assetUrlPending[id]) {
+      assetUrlPending[id] = assetTx('assets', 'readonly', function (s) { return s.get(id); }).then(function (a) {
+        if (a) return (assetUrls[id] = URL.createObjectURL(a.blob));
+      }).catch(function () {}).finally(function () { delete assetUrlPending[id]; });
+    }
+    assetUrlPending[id].then(function (url) { if (url) callback(url); });
   }
   function nodeById(id) {
     return canvas.querySelector('.el[data-id="' + id + '"]');
@@ -2399,16 +2445,16 @@
   function pasteElement(data) {
     var src = data || elClipboard;
     if (!src) return false;
-    pushHistory();
+    var target = captureImageTarget();
     var el = JSON.parse(JSON.stringify(src));
     el.id = uid();
     el.x = (Number(el.x) || 0) + 24;
     el.y = (Number(el.y) || 0) + 24;
-    currentBoard().elements.push(el);
-    renderCanvas();
-    select(el.id);
-    markDirty();
-    toast('已粘贴' + typeLabel(el));
+    queueImageInsert(function () {
+      if (!commitImages(target, [el])) return;
+      if (target.board === currentBoard() && target.elements === target.board.elements) select(el.id);
+      toast('已粘贴' + typeLabel(el));
+    });
     return true;
   }
 
@@ -2508,8 +2554,7 @@
   }
 
   /* 图片插入尺寸：按当前缩放反向换算，保证屏幕上看起来大小一致 */
-  function imageDisplaySize(nativeW, nativeH) {
-    var scale = (currentBoard().view && currentBoard().view.scale) || 1;
+  function imageDisplaySize(nativeW, nativeH, scale) {
     var maxW = 460 / scale, maxH = 620 / scale;
     var w = Math.min(maxW, nativeW / scale);
     var h = w * (nativeH / nativeW);
@@ -2594,7 +2639,9 @@
   /* ------------------------------ images ------------------------------ */
 
   function renderAssets() {
+    if (!assetDrawer.classList.contains('open')) return;
     Promise.all([assetTx('assets', 'readonly', function (s) { return s.getAll(); }), assetTx('folders', 'readonly', function (s) { return s.getAll(); })]).then(function (r) {
+      if (!assetDrawer.classList.contains('open')) return;
       var assets = r[0] || [], folders = r[1] || [], chosen = assetFolder.value;
       assetFolder.innerHTML = '<option value="">全部素材</option>' + folders.map(function (f) { return '<option value="' + f.id + '">' + esc(f.name) + '</option>'; }).join(''); assetFolder.value = chosen;
       assets = assets.filter(function (a) { return !chosen || a.folderId === chosen; }); assetList.innerHTML = '';
@@ -2606,7 +2653,20 @@
     Promise.all(list.map(function (f) { var a = { id: uid(), name: f.name || ('截图-' + dateStr()), type: f.type, folderId: folderId || null, createdAt: now(), blob: f }; return assetTx('assets', 'readwrite', function (s) { return s.put(a); }); })).then(function () { renderAssets(); toast('已保存到截图库'); });
   }
   function insertAsset(id, point) {
-    assetTx('assets', 'readonly', function (s) { return s.get(id); }).then(function (a) { if (!a) return; var tmpUrl = URL.createObjectURL(a.blob); return loadImage(tmpUrl).then(function (img) { var p = point || centerOfViewport(), s = imageDisplaySize(img.width, img.height), w = s.w, h = s.h; pushHistory(); currentBoard().elements.push({ id: uid(), type: 'image', assetId: id, src: '', x: p.x - w / 2, y: p.y - h / 2, w: w, h: h, text: '', fontSize: 16, color: '#1c2130' }); renderCanvas(); markDirty(); URL.revokeObjectURL(tmpUrl); }); });
+    var target = captureImageTarget();
+    var p = point || centerOfViewport();
+    return queueImageInsert(async function () {
+      var a = await assetTx('assets', 'readonly', function (s) { return s.get(id); });
+      if (!a) return;
+      var url = URL.createObjectURL(a.blob);
+      try {
+        var img = await loadImage(url);
+        var s = imageDisplaySize(img.width, img.height, target.scale);
+        commitImages(target, [{ id: uid(), type: 'image', assetId: id, src: '', x: p.x - s.w / 2, y: p.y - s.h / 2, w: s.w, h: s.h, text: '', fontSize: 16, color: '#1c2130' }]);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    });
   }
   function readFile(file) {
     return new Promise(function (resolve, reject) {
@@ -2626,59 +2686,84 @@
     });
   }
 
-  function compressImage(file) {
-    return readFile(file).then(function (raw) {
-      return loadImage(raw).then(function (img) {
-        var max = 1600;
-        var natural = Math.max(img.width, img.height);
-        var scale = Math.min(1, max / natural);
-        if (scale === 1 && raw.length < 380000) {
-          return { src: raw, w: img.width, h: img.height };
-        }
-        var w = Math.max(1, Math.round(img.width * scale));
-        var h = Math.max(1, Math.round(img.height * scale));
-        var c = document.createElement('canvas');
-        c.width = w;
-        c.height = h;
-        var ctx = c.getContext('2d');
-        ctx.drawImage(img, 0, 0, w, h);
-        var out = c.toDataURL('image/webp', 0.9);
-        if (out.indexOf('data:image/webp') !== 0) out = c.toDataURL('image/png');
-        return { src: out, w: w, h: h };
-      });
-    });
+  async function compressImage(file) {
+    var url = URL.createObjectURL(file);
+    try {
+      var img = await loadImage(url);
+      var scale = Math.min(1, 1600 / Math.max(img.width, img.height));
+      if (scale === 1 && file.size < 280000) {
+        return { src: await readFile(file), w: img.width, h: img.height };
+      }
+      var w = Math.max(1, Math.round(img.width * scale));
+      var h = Math.max(1, Math.round(img.height * scale));
+      var c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      try {
+        c.getContext('2d').drawImage(img, 0, 0, w, h);
+        return { src: c.toDataURL('image/webp', 0.9), w: w, h: h };
+      } finally {
+        c.width = c.height = 0;
+      }
+    } finally {
+      URL.revokeObjectURL(url);
+    }
   }
 
-  function addImages(files) {
+  var imageInsertQueue = Promise.resolve();
+  function queueImageInsert(work) {
+    // 粘贴按发起顺序提交，且不同时解码多张原图。
+    imageInsertQueue = imageInsertQueue.then(work).catch(function () {
+      toast('图片插入失败，请重试');
+    });
+    return imageInsertQueue;
+  }
+
+  function captureImageTarget() {
+    var board = currentBoard();
+    return { board: board, elements: board.elements, scale: (board.view && board.view.scale) || 1 };
+  }
+
+  function commitImages(target, elements) {
+    var b = target.board;
+    if (state.boards.indexOf(b) < 0 || (b.pages ? !b.pages.some(function (p) {
+      return p.elements === target.elements;
+    }) : b.elements !== target.elements)) {
+      toast('原画板或页面已变化，本次插入已取消');
+      return false;
+    }
+    pushHistory();
+    elements.forEach(function (el) { target.elements.push(el); });
+    if (b === currentBoard() && b.elements === target.elements) renderCanvas();
+    markDirty(b);
+    return true;
+  }
+
+  function addImages(files, point) {
     var list = Array.prototype.slice.call(files || []).filter(function (f) {
       return f && f.type && f.type.indexOf('image/') === 0;
     });
     if (!list.length) return;
 
-    var c = centerOfViewport();
-    var offset = 0;
-
-    Promise.all(list.map(function (f) {
-      return compressImage(f).catch(function () { return null; });
-    })).then(function (results) {
-      var ok = results.filter(Boolean);
-      if (!ok.length) { toast('图片读取失败，请换一张试试'); return; }
-      pushHistory();
-      ok.forEach(function (r) {
-        var s = imageDisplaySize(r.w, r.h);
-        var el = {
+    var c = point || centerOfViewport();
+    var target = captureImageTarget();
+    return queueImageInsert(async function () {
+      var elements = [];
+      for (var i = 0; i < list.length; i++) {
+        var r = await compressImage(list[i]).catch(function () { return null; });
+        if (!r) continue;
+        var s = imageDisplaySize(r.w, r.h, target.scale);
+        var offset = elements.length * 28;
+        elements.push({
           id: uid(), type: 'image',
           x: Math.round(c.x - s.w / 2 + offset),
           y: Math.round(c.y - s.h / 2 + offset),
           w: s.w, h: s.h,
           text: '', fontSize: 16, color: '#1c2130', src: r.src
-        };
-        currentBoard().elements.push(el);
-        offset += 28;
-      });
-      renderCanvas();
-      markDirty();
-      toast('已插入 ' + ok.length + ' 张图片');
+        });
+      }
+      if (!elements.length) { toast('图片读取失败，请换一张试试'); return; }
+      if (commitImages(target, elements)) toast('已插入 ' + elements.length + ' 张图片');
     });
   }
 
@@ -2712,25 +2797,28 @@
     // 平移/缩放后调用：移走视口外的节点，把新进入视口的补回来
     var b = currentBoard();
     var vr = viewportWorldRect();
-    var keepIds = {};
-    b.elements.forEach(function (el) {
-      if (selection === el.id || editingId === el.id || isElVisible(el, vr)) {
-        keepIds[el.id] = true;
+    var visible = b.elements.filter(function (el) {
+      return selection === el.id || editingId === el.id || isElVisible(el, vr);
+    });
+    var keepIds = new Set(visible.map(function (el) { return el.id; }));
+    var mounted = new Map();
+    $$('.el', canvas).forEach(function (node) {
+      if (!keepIds.has(node.dataset.id)) node.remove();
+      else mounted.set(node.dataset.id, node);
+    });
+    // 从上往下补节点，始终插到下一个更高层元素之前。
+    var next = null;
+    for (var i = visible.length - 1; i >= 0; i--) {
+      var el = visible[i];
+      var node = mounted.get(el.id);
+      if (!node) {
+        node = buildEl(el);
+        canvas.insertBefore(node, next);
+        if (el.id === selection) node.classList.add('sel');
+        if (lasso.active && lasso.els.indexOf(el.id) >= 0) node.classList.add('lasso-sel');
       }
-    });
-    // 移走视口外的
-    $$('.el', canvas).forEach(function (n) {
-      if (!keepIds[n.dataset.id]) n.remove();
-    });
-    // 补进视口内的（之前没渲染的）
-    b.elements.forEach(function (el) {
-      if (!keepIds[el.id]) return;
-      if (canvas.querySelector('.el[data-id="' + el.id + '"]')) return;
-      var node = buildEl(el);
-      canvas.appendChild(node);
-      if (el.id === selection) node.classList.add('sel');
-      if (lasso.active && lasso.els.indexOf(el.id) >= 0) node.classList.add('lasso-sel');
-    });
+      next = node;
+    }
   }
 
   function onElementPointerDown(e, el, node, handle) {
@@ -3522,50 +3610,94 @@
     printRoot.innerHTML = '';
   });
 
+  /* ---------------- 导出 / 导入全量数据 ----------------
+     一个 JSON 装下所有画板、回收站、文件夹、锚点、备忘录与截图库图片，
+     换机器时导入即可完整恢复，不必依赖 git 同步 panel/data。 */
+
   function backup() {
-    Promise.all([assetTx('assets', 'readonly', function (s) { return s.getAll(); }), assetTx('folders', 'readonly', function (s) { return s.getAll(); })]).then(function (r) {
-      Promise.all((r[0] || []).map(function (a) { return new Promise(function (resolve) { var fr = new FileReader(); fr.onload = function () { resolve({ id: a.id, name: a.name, folderId: a.folderId, createdAt: a.createdAt, data: fr.result }); }; fr.readAsDataURL(a.blob); }); })).then(function (assets) {
-        var blob = new Blob([JSON.stringify({ boards: boardsForStore(), trashed: storeBoards(state.trashed), folders: state.folders || [], activeBoardId: state.activeBoardId, memos: state.memos, assets: assets, assetFolders: r[1] || [] }, null, 2)], { type: 'application/json' });
-    var url = URL.createObjectURL(blob);
-    var a = document.createElement('a');
-    a.href = url;
-    a.download = '工作台备份-' + dateStr() + '.json';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
-        toast('备份已下载');
+    toast('正在打包数据…');
+    Promise.all([
+      assetTx('assets', 'readonly', function (s) { return s.getAll(); }),
+      assetTx('folders', 'readonly', function (s) { return s.getAll(); })
+    ]).then(function (r) {
+      var jobs = (r[0] || []).map(function (a) {
+        return new Promise(function (resolve) {
+          var fr = new FileReader();
+          fr.onload = function () {
+            resolve({ id: a.id, name: a.name, folderId: a.folderId || null, createdAt: a.createdAt || 0, type: a.type, data: fr.result });
+          };
+          fr.onerror = function () { resolve(null); };
+          fr.readAsDataURL(a.blob);
+        });
       });
-    });
+      return Promise.all(jobs).then(function (assets) {
+        var snapshot = {
+          format: 'panel-backup',
+          version: 1,
+          exportedAt: now(),
+          boards: boardsForStore(),
+          trashed: storeBoards(state.trashed),
+          folders: state.folders || [],
+          activeBoardId: state.activeBoardId,
+          memos: state.memos || [],
+          assets: assets.filter(Boolean),
+          assetFolders: r[1] || []
+        };
+        var blob = new Blob([JSON.stringify(snapshot)], { type: 'application/json' });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = '工作台数据-' + dateStr() + '-' + hhmm().replace(':', '') + '.json';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
+        toast('已导出 ' + (blob.size / 1048576).toFixed(1) + ' MB：' + snapshot.boards.length + ' 个画板、' + snapshot.assets.length + ' 张图片');
+      });
+    }).catch(function () { toast('导出失败，请重试'); });
   }
 
   function dataUrlBlob(data) { var p = data.split(','), mime = (p[0].match(/:(.*?);/) || [])[1] || 'image/png', bin = atob(p[1]), arr = new Uint8Array(bin.length); for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i); return new Blob([arr], { type: mime }); }
+
+  /* 导入前先清空截图库，避免备份里已删除的图片继续留在本地 */
   function restoreAssets(data) {
-    var jobs = (data.assetFolders || []).map(function (f) { return assetTx('folders', 'readwrite', function (s) { return s.put(f); }); });
-    jobs = jobs.concat((data.assets || []).map(function (a) { return assetTx('assets', 'readwrite', function (s) { return s.put({ id: a.id, name: a.name, folderId: a.folderId || null, createdAt: a.createdAt || now(), type: dataUrlBlob(a.data).type, blob: dataUrlBlob(a.data) }); }); }));
-    return Promise.all(jobs);
+    return Promise.all([
+      assetTx('assets', 'readwrite', function (s) { return s.clear(); }),
+      assetTx('folders', 'readwrite', function (s) { return s.clear(); })
+    ]).then(function () {
+      var jobs = (data.assetFolders || []).map(function (f) { return assetTx('folders', 'readwrite', function (s) { return s.put(f); }); });
+      return Promise.all(jobs.concat((data.assets || []).map(function (a) {
+        if (!a || !a.id || !a.data) return null;
+        var blob = dataUrlBlob(a.data);
+        return assetTx('assets', 'readwrite', function (s) {
+          return s.put({ id: a.id, name: a.name, folderId: a.folderId || null, createdAt: a.createdAt || now(), type: blob.type, blob: blob });
+        });
+      })));
+    });
   }
 
   function restore(file) {
     var reader = new FileReader();
     reader.onload = function () {
-      try {
-        var data = JSON.parse(reader.result);
-        if (!data || !Array.isArray(data.boards) || !data.boards.length) throw new Error('bad');
-        var next = normalize(data);
-        if (!window.confirm('导入后将覆盖当前全部画板与备忘录，确定继续？')) return;
-        pushHistory();
-        restoreAssets(data).then(function () {
-          state = next;
-          selection = null;
-          persist();
-          renderAll();
-          toast('备份已导入');
-        });
-      } catch (err) {
-        toast('无法识别这个备份文件');
-      }
+      var data;
+      try { data = JSON.parse(reader.result); } catch (e) { toast('无法识别这个备份文件'); return; }
+      if (!data || !Array.isArray(data.boards) || !data.boards.length) { toast('无法识别这个备份文件'); return; }
+      if (!window.confirm('导入会覆盖当前全部画板、备忘录与截图库，确定继续？')) return;
+      var next = normalize(data);
+      pushHistory();
+      restoreAssets(data).then(function () {
+        state = next;
+        selection = null;
+        editingId = null;
+        /* 清掉上次保存签名，保证导入的内容一定写回 panel/data */
+        lastSavedSig = '';
+        persist();
+        renderAll();
+        renderAssets();
+        toast('已导入 ' + next.boards.length + ' 个画板');
+      }).catch(function () { toast('导入失败，请重试'); });
     };
+    reader.onerror = function () { toast('读取文件失败'); };
     reader.readAsText(file);
   }
 
@@ -3691,7 +3823,10 @@
     imageInput.value = '';
   });
   $('#assetsOpen').addEventListener('click', function () { assetDrawer.classList.add('open'); renderAssets(); });
-  $('#assetClose').addEventListener('click', function () { assetDrawer.classList.remove('open'); });
+  $('#assetClose').addEventListener('click', function () {
+    assetDrawer.classList.remove('open');
+    assetList.textContent = '';
+  });
   assetFolder.addEventListener('change', renderAssets);
   $('#assetFolderAdd').addEventListener('click', function () { var name = window.prompt('文件夹名称'); if (!name || !name.trim()) return; assetTx('folders', 'readwrite', function (s) { return s.put({ id: uid(), name: name.trim() }); }).then(renderAssets); });
   $('#assetFolderRename').addEventListener('click', function () { var id = assetFolder.value; if (!id) return; assetTx('folders', 'readonly', function (s) { return s.get(id); }).then(function (f) { var name = window.prompt('文件夹名称', f.name); if (!name || !name.trim()) return; f.name = name.trim(); return assetTx('folders', 'readwrite', function (s) { return s.put(f); }).then(renderAssets); }); });
@@ -3712,6 +3847,10 @@
     if (restoreInput.files && restoreInput.files[0]) restore(restoreInput.files[0]);
     restoreInput.value = '';
   });
+
+  /* 侧边栏：导出 / 导入全量数据 */
+  $('#exportDataBtn').addEventListener('click', backup);
+  $('#importDataBtn').addEventListener('click', function () { restoreInput.click(); });
 
   /* ---------------- 新建画板弹窗 ---------------- */
   var popMode = 'infinite';
@@ -4363,37 +4502,12 @@
       var r = stage.getBoundingClientRect();
       if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
         var p = screenToWorld(e.clientX, e.clientY);
-        addImagesAt(files, p);
+        addImages(files, p);
       } else {
         addImages(files);
       }
     }
   });
-
-  function addImagesAt(files, point) {
-    var c = point || centerOfViewport();
-    var offset = 0;
-    Promise.all(files.map(function (f) {
-      return compressImage(f).catch(function () { return null; });
-    })).then(function (results) {
-      var ok = results.filter(Boolean);
-      if (!ok.length) return;
-      pushHistory();
-      ok.forEach(function (r) {
-        var s = imageDisplaySize(r.w, r.h);
-        currentBoard().elements.push({
-          id: uid(), type: 'image',
-          x: Math.round(c.x - s.w / 2 + offset),
-          y: Math.round(c.y - s.h / 2 + offset),
-          w: s.w, h: s.h, text: '', fontSize: 16, color: '#1c2130', src: r.src
-        });
-        offset += 28;
-      });
-      renderCanvas();
-      markDirty();
-      toast('已插入 ' + ok.length + ' 张图片');
-    });
-  }
 
   /* 文字框粘贴后兜底：若浏览器粘成了链接，替换成网址纯文本 */
   document.addEventListener('paste', function () {
@@ -4626,18 +4740,6 @@
       spaceHeld = false;
       stage.classList.remove('space');
     }
-  });
-
-  window.addEventListener('beforeunload', function () {
-    /* 关闭页面时补一次存档，避免最后 1 秒内的改动丢失（sendBeacon 有体积上限，只补小改动） */
-    try {
-      if (serverSync.ready && !serverSync.dead && navigator.sendBeacon) {
-        var snap = JSON.stringify({ payload: serverSnapshot() });
-        if (snap.length < 60000) {
-          navigator.sendBeacon('/api/data', new Blob([snap], { type: 'application/json' }));
-        }
-      }
-    } catch (e) { /* ignore */ }
   });
 
   /* 切到后台 / 关闭标签页时立刻落盘一次，缩短「刚写完就刷新」的丢失窗口 */
