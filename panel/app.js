@@ -2614,7 +2614,7 @@
     if (point) pendingShapePoint = point;
     stage.classList.add('shape-mode');
     syncToolActive();
-    toast('在画布上拖动绘制' + (shapeNames[kind] || '图形'));
+    toast('在画布上拖动绘制' + (shapeNames[kind] || '图形') + '，画完自动退出');
   }
   var pendingShapePoint = null;
   function startShapeDraw(e) {
@@ -2626,13 +2626,29 @@
     var lineWorld = Math.round((shapeStyle.lineWidth / viewScale) * 10) / 10;
     var el = { id: uid(), type: 'shape', shape: kind, x: start.x, y: start.y, w: 2, h: 2, text: '', fontSize: 16, color: '#1c2130', stroke: shapeStyle.stroke, fill: shapeStyle.fill, lineWidth: Math.max(0.5, lineWorld), directionX: 1, directionY: 1 };
     currentBoard().elements.push(el); renderCanvas(); select(el.id);
+    var moved = false;
     function move(ev) {
       var p = screenToWorld(ev.clientX, ev.clientY);
+      if (Math.abs(p.x - start.x) > 2 || Math.abs(p.y - start.y) > 2) moved = true;
       el.x = Math.min(start.x, p.x); el.y = Math.min(start.y, p.y); el.w = Math.max(2, Math.abs(p.x - start.x)); el.h = Math.max(2, Math.abs(p.y - start.y));
       el.directionX = p.x >= start.x ? 1 : -1; el.directionY = p.y >= start.y ? 1 : -1; syncNode(el);
     }
-    /* 画完一次保留图形工具，可连续绘制；手动再点该图形或按 Esc 才退出 */
-    function up() { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); markDirty(); renderSelbar(); syncToolActive(); }
+    /* 画完一个图形就退出图形工具：习惯性再点一下画布不会又画出第二个；
+       只点了一下没拖动就当作取消，丢弃这个空图形 */
+    function up() {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      if (!moved) {
+        var list = currentBoard().elements, i = list.indexOf(el);
+        if (i >= 0) list.splice(i, 1);
+        selection = null;
+        renderCanvas();
+      } else {
+        markDirty();
+      }
+      cancelShape();
+      renderSelbar();
+    }
     window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
   }
 
