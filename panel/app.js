@@ -3652,7 +3652,16 @@
         a.click();
         document.body.removeChild(a);
         setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
-        toast('已导出 ' + (blob.size / 1048576).toFixed(1) + ' MB：' + snapshot.boards.length + ' 个画板、' + snapshot.assets.length + ' 张图片');
+        /* 统计画板内嵌的图片，避免把「截图库 0 张」误读成图片没导出 */
+        var imgCount = 0;
+        snapshot.boards.concat(snapshot.trashed).forEach(function (b) {
+          var lists = [b.elements || []];
+          (b.pages || []).forEach(function (p) { lists.push(p.elements || []); });
+          lists.forEach(function (list) {
+            list.forEach(function (el) { if (el && el.type === 'image' && el.src) imgCount++; });
+          });
+        });
+        toast('已导出 ' + (blob.size / 1048576).toFixed(1) + ' MB：' + snapshot.boards.length + ' 个画板、画板内 ' + imgCount + ' 张图片、截图库 ' + snapshot.assets.length + ' 张');
       });
     }).catch(function () { toast('导出失败，请重试'); });
   }
@@ -3689,12 +3698,14 @@
         state = next;
         selection = null;
         editingId = null;
+        /* 截图库文件重新上传一遍，保证导入的图片也落到 panel/data/assets */
+        serverSync.known = {};
         /* 清掉上次保存签名，保证导入的内容一定写回 panel/data */
         lastSavedSig = '';
         persist();
         renderAll();
         renderAssets();
-        toast('已导入 ' + next.boards.length + ' 个画板');
+        toast('已导入 ' + next.boards.length + ' 个画板、回收站 ' + next.trashed.length + ' 个、备忘录 ' + next.memos.length + ' 条、文件夹 ' + next.folders.length + ' 个、截图 ' + (data.assets || []).length + ' 张');
       }).catch(function () { toast('导入失败，请重试'); });
     };
     reader.onerror = function () { toast('读取文件失败'); };
@@ -3737,11 +3748,6 @@
     if (menu.hidden) openMenu(this); else closeMenu();
   });
 
-  $('#pdfBtn').addEventListener('click', function (e) {
-    e.stopPropagation();
-    if (menu.hidden) openMenu(this); else closeMenu();
-  });
-
   menu.addEventListener('click', function (e) {
     var btn = e.target.closest('[data-act]');
     if (!btn) return;
@@ -3759,7 +3765,7 @@
   document.addEventListener('pointerdown', function (e) {
     if (menu.hidden) return;
     if (menu.contains(e.target)) return;
-    if (e.target.closest('#moreBtn, #pdfBtn')) return;
+    if (e.target.closest('#moreBtn')) return;
     closeMenu();
   }, true);
 

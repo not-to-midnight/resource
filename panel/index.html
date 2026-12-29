@@ -113,8 +113,9 @@
             <svg viewBox="0 0 24 24"><path d="M3.8 12.2l8.4-8.4h7.6v7.6l-8.4 8.4z" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linejoin="round"/><circle cx="15.6" cy="8.4" r="1.4" fill="currentColor"/></svg>
             <span class="lbl">标签</span>
           </button>
-          <button class="tool icon-only" id="anchorLinkBtn" title="跳转锚点：放一个可点击的跳转按钮" aria-label="跳转锚点">
+          <button class="tool" id="anchorLinkBtn" title="跳转锚点：放一个可点击的跳转按钮" aria-label="跳转锚点">
             <svg viewBox="0 0 24 24"><path d="M9.5 14.5l5-5M11 7l1.4-1.4a3.2 3.2 0 014.6 4.6L15.6 11.6M13 17l-1.4 1.4a3.2 3.2 0 01-4.6-4.6L8.4 12.4" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg>
+            <span class="lbl">跳转</span>
           </button>
           <button class="tool" data-add="image" title="导入图片">
             <svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2.2" stroke="currentColor" stroke-width="1.6" fill="none"/><circle cx="9" cy="10" r="1.5" fill="currentColor"/><path d="M4.5 17l4.6-3.9 3.6 2.7 2.9-2 4 3.2" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -136,21 +137,21 @@
             <svg viewBox="0 0 24 24"><path d="M19 3l2 2-10 10H7v-4L19 3z" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linejoin="round"/><path d="M5 19h4" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg>
             <span class="lbl">画笔</span>
           </button>
-          <button class="tool icon-only" id="lassoBtn" title="套索选择 (L)：圈住即可选中" aria-label="套索选择">
+          <button class="tool" id="lassoBtn" title="套索选择 (L)：圈住即可选中" aria-label="套索选择">
             <svg viewBox="0 0 24 24"><ellipse cx="11.5" cy="9.8" rx="7" ry="5" stroke="currentColor" stroke-width="1.6" fill="none" stroke-dasharray="3 2.4"/><path d="M5.3 13.4c-.7 1.2-.3 2.7.9 3.4M14.9 15c.9.8 1.2 1.9.8 3" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg>
+            <span class="lbl">套索</span>
           </button>
-          <button class="tool icon-only" id="undoBtn" title="撤销 (Ctrl+Z)" aria-label="撤销">
+          <button class="tool" id="undoBtn" title="撤销 (Ctrl+Z)" aria-label="撤销">
             <svg viewBox="0 0 24 24"><path d="M9.5 7H15a5 5 0 010 10h-4" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round"/><path d="M9.5 7L5.5 11l4 4" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="lbl">撤销</span>
           </button>
-          <button class="tool icon-only" id="redoBtn" title="重做 (Ctrl+Shift+Z)" aria-label="重做">
+          <button class="tool" id="redoBtn" title="重做 (Ctrl+Shift+Z)" aria-label="重做">
             <svg viewBox="0 0 24 24"><path d="M14.5 7H9a5 5 0 000 10h4" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round"/><path d="M14.5 7l4 4-4 4" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="lbl">重做</span>
           </button>
-          <button class="tool primary" id="pdfBtn" title="导出 PDF">
-            <svg viewBox="0 0 24 24"><path d="M12 4v10M8 10.5l4 4 4-4M5 19.5h14" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            <span class="lbl">导出 PDF</span>
-          </button>
-          <button class="tool icon-only" id="moreBtn" title="更多" aria-label="更多">
+          <button class="tool" id="moreBtn" title="更多" aria-label="更多">
             <svg viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="18.5" cy="12" r="1.6" fill="currentColor"/></svg>
+            <span class="lbl">更多</span>
           </button>
         </div>
       </header>
@@ -332,6 +333,6 @@
   <input type="file" id="assetInput" accept="image/*" multiple hidden />
   <input type="file" id="restoreInput" accept="application/json,.json" hidden />
 
-  <script src="app.js?v=20261228a"></script>
+  <script src="app.js?v=20261228b"></script>
 </body>
 </html>
