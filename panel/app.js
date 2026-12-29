@@ -2375,7 +2375,8 @@
     if (editingId) requestAnimationFrame(function () { positionTextBar(nodeById(editingId)); });
   }
 
-  selbar.addEventListener('pointerdown', function (e) { if (e.target.closest('button, input')) e.preventDefault(); });
+  /* 只拦截按钮的默认行为：颜色/线宽用的 input 需要正常获得焦点才能弹出取色器 */
+  selbar.addEventListener('pointerdown', function (e) { if (e.target.closest('button')) e.preventDefault(); });
   selbar.addEventListener('input', function (e) {
     var el = selectedEl(); if (!el) return;
     if (e.target.matches('[data-text-color]')) { el.color = e.target.value; rememberTextColor(e.target.value); }
@@ -2385,7 +2386,8 @@
     syncNode(el); markDirty(); renderFloatingTextBar();
   });
   selbar.addEventListener('click', function (e) {
-    var btn = e.target.closest('[data-sb], [data-color], [data-style]');
+    /* 取色器和线宽滑块由 input 事件处理；点击后重建工具条会把正在取色的 input 销毁 */
+    var btn = e.target.closest('button[data-sb], button[data-color], button[data-style]');
     if (!btn) return;
     var el = selectedEl();
     if (!el) return;
