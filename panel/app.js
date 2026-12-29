@@ -2602,26 +2602,22 @@
   var pendingShape = null;
   function cancelShape() {
     pendingShape = null;
-    pendingShapePoint = null;
     stage.classList.remove('shape-mode');
     syncToolActive();
   }
-  function beginShape(kind, point) {
+  function beginShape(kind) {
     /* 再点一次同一个图形 = 取消 */
     if (pendingShape === kind) { cancelShape(); return; }
     /* 图形与画笔/套索互斥，避免互相抢指针事件 */
     if (brushState.active) exitBrushMode();
     if (lasso.active) exitLassoMode();
     pendingShape = kind;
-    if (point) pendingShapePoint = point;
     stage.classList.add('shape-mode');
     syncToolActive();
     toast('在画布上拖动绘制' + (shapeNames[kind] || '图形') + '，画完自动退出');
   }
-  var pendingShapePoint = null;
   function startShapeDraw(e) {
-    var start = pendingShapePoint || screenToWorld(e.clientX, e.clientY), kind = pendingShape;
-    pendingShapePoint = null;
+    var start = screenToWorld(e.clientX, e.clientY), kind = pendingShape;
     pushHistory();
     /* 线宽同样按当前缩放反向换算：设定值按屏幕像素看，缩放下粗细观感一致 */
     var viewScale = (currentBoard().view && currentBoard().view.scale) || 1;
@@ -4439,10 +4435,10 @@
       return;
     }
     var b = e.target.closest('[data-shape]'); if (!b) return;
-    var x = Number(m.dataset.x), y = Number(m.dataset.y);
     m.hidden = true;
     hideContextSub();
-    beginShape(b.dataset.shape, { x: x, y: y });
+    /* 右键只是选工具，起点由之后拖拽的位置决定，不再固定在右键处 */
+    beginShape(b.dataset.shape);
   });
 
   /* 画笔子菜单里的颜色 / 粗细实时同步到画笔栏与笔触 */
