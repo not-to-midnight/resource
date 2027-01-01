@@ -8,6 +8,7 @@ import numpy as np
 
 from function.LogicSystem import LogicSystem
 
+from brain_controller.brain.brainConfig import ROBOT_MODE
 from brain_controller.brain.brainControll import BrainController
 from simulate import config
 from simulate.arm_simulate.arm_actor import ArmActor
@@ -64,6 +65,8 @@ class StreamHandler(BaseHTTPRequestHandler):
             self._brain_skills()
         elif path.endswith("/brain/skill"):
             self._brain_skill()
+        elif path.endswith("/policy/grasp"):
+            self._policy_grasp()
         elif path.endswith("/state"):
             self._get_arm_state()
         elif path.endswith("/reset"):
@@ -116,6 +119,7 @@ class StreamHandler(BaseHTTPRequestHandler):
             "skills": BRAIN.skills,
             "llm_ready": BRAIN.llm_ready,
             "use_images": BRAIN.use_images,
+            "mode": ROBOT_MODE,
         })
 
     def _brain_start(self) -> None:
@@ -214,6 +218,21 @@ class StreamHandler(BaseHTTPRequestHandler):
     def _loop_stop(self) -> None:
         body = json.dumps(LogicSystem.getInstance().get(GraspSimulateManager).stop_loop()).encode()
         self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _policy_grasp(self) -> None:
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        checkpoint = query.get("checkpoint", [None])[0]
+        record = query.get("record", ["0"])[0] != "0"
+        result = LogicSystem.getInstance().get(GraspSimulateManager).grasp_with_policy(
+            record=record,
+            checkpoint=checkpoint,
+        )
+        body = json.dumps(result, ensure_ascii=False).encode()
+        self.send_response(200 if result.get("ok") else 400)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -375,7 +394,7 @@ class StreamHandler(BaseHTTPRequestHandler):
                 elif query.get("down", ["0"])[0] == "1":
                     rot = np.diag([1.0, -1.0, -1.0])
 
-                result = mgr.move_to_pose(pos, rot, gripper_mm, record=record)
+                result = mgr.move_to_pose(pos, rot, gripper_mm)
                 body = {"ok": result.get("ok", False), "reason": result.get("reason", ""),
                         "pos": pos, "ik": result}
         except (ValueError, RuntimeError) as e:

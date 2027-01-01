@@ -5,13 +5,17 @@
 privileged.* 下（ACT 不读取，仅回放/评估使用）。
 """
 
+import atexit
 import base64
 import copy
 import io
 import json
 import math
+import os
 from pathlib import Path
 import re
+import shutil
+import signal
 import threading
 import time
 from typing import TYPE_CHECKING, Any, Optional
@@ -21,6 +25,7 @@ import numpy as np
 from function.LogicSystem import BaseService, LogicSystem
 from function.TaskHandle import TaskHandle
 from function.TaskSystem import TaskSystem
+from simulate.config import HF_DATASETS_CACHE_DIR, LEROBOT_DIRNAME
 
 if TYPE_CHECKING:
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
@@ -38,6 +43,7 @@ TASK_RECORD_PREFIX = "monitor-record-"
 LEROBOT_REPO_ID = "local/simulate_ik_motion"
 LEROBOT_ROBOT_TYPE = "mycobot_280_pi"
 LEROBOT_FPS = 30
+RECORDS_ROOT = Path("/data/lab416/robotdata")  # 录制数据放在数据盘，不占系统盘
 LEROBOT_DEFAULT_TASK = "grasp the cube"
 LEROBOT_STATE_KEY = "observation.state"
 LEROBOT_ACTION_KEY = "action"
@@ -55,6 +61,7 @@ LEROBOT_STATE_NAMES = [
 LEROBOT_CUBE_POS_KEY = "privileged.cube_pos"
 LEROBOT_CUBE_ROT_KEY = "privileged.cube_rot"
 LEROBOT_RECORD_INDEX = "simulate_records.json"
+CACHE_MARKER_NAME = "_dataset_cache_signature.json"
 
 
 class MonitorSimulateManager(BaseService):
@@ -64,13 +71,15 @@ class MonitorSimulateManager(BaseService):
     def __init__(self) -> None:
         self._records: dict[str, dict[str, Any]] = {}
         self._lock: threading.Lock = threading.Lock()
-        self._storage_dir: Path = Path(__file__).resolve().parent / "records"
+        self._storage_dir: Path = RECORDS_ROOT / LEROBOT_DIRNAME  # 每个实例写自己的数据集目录
         self._next_index: int = 1
         self._lerobot_lock: threading.Lock = threading.Lock()
+        self._dataset: Optional["LeRobotDataset"] = None
 
     def init(self, *args: Any, **kwargs: Any) -> None:
         """创建存储目录，并从数据集 meta 里恢复记录索引。"""
         self._storage_dir.mkdir(parents=True, exist_ok=True)
+        self._install_exit_hooks()
         with self._lock:
             self._records.clear()
             self._next_index = 1
@@ -101,6 +110,8 @@ class MonitorSimulateManager(BaseService):
         ]
         for RECORD_ID in RECORD_IDS:
             self.stop_recording(RECORD_ID, "stopped", {"reason": "monitor unload"})
+        self._close_lerobot_dataset()
+        self._clear_parquet_cache()
         with self._lock:
             self._records.clear()
 
@@ -307,6 +318,9 @@ class MonitorSimulateManager(BaseService):
             RECORD["episode_index"] = EPISODE_INDEX
             if EPISODE_INDEX is not None:
                 RECORD["frames"] = []# 已落盘，释放内存
+            elif FRAMES:
+                RECORD["status"] = "write_failed"  # 落盘失败：前端标灰，避免被当成可用数据
+                RECORD["frames"] = []# 没落盘，帧留在内存没有意义
         self._persist_index()
 
     def import_record(self, record_dict: dict[str, Any]) -> str:
@@ -367,7 +381,7 @@ class MonitorSimulateManager(BaseService):
         GRIPPER_MAX_MM = GRIPPER_MAX_M * 1000.0
 
         with self._lerobot_lock:# 多条记录可能并发收尾，串行写同一个数据集
-            DATASET = self._open_lerobot_dataset(HEIGHT, WIDTH)
+            DATASET = self._get_lerobot_dataset(HEIGHT, WIDTH)
             EPISODE_INDEX = DATASET.meta.total_episodes
             TASK = self._resolve_task(record)
             STATES = [self._state_vector(FRAME, GRIPPER_MAX_MM) for FRAME in FRAMES]
@@ -386,19 +400,55 @@ class MonitorSimulateManager(BaseService):
                 )
             DATASET.save_episode()
             DATASET.finalize()# 关掉 parquet writer，数据集立即可被 LeRobotDataset 加载
+            self._advance_incremental_files(DATASET)
         return EPISODE_INDEX
 
+    @staticmethod
+    def _advance_incremental_files(dataset: "LeRobotDataset") -> None:
+        """复用实例继续追加时，把数据与 episode 元信息都切到下一个文件。
+
+        库在 writer 被关闭后继续录制时会重开同一个文件，直接截断已写入的 episode，
+        因此每集收尾后必须显式推进文件序号。
+        """
+        from lerobot.datasets.utils import update_chunk_file_indices
+
+        dataset._writer_closed_for_reading = True
+        META = dataset.meta
+        LATEST = META.latest_episode
+        if LATEST is None:
+            return
+        CHUNK_INDEX, FILE_INDEX = update_chunk_file_indices(
+            LATEST["meta/episodes/chunk_index"][0],
+            LATEST["meta/episodes/file_index"][0],
+            META.chunks_size,
+        )
+        LATEST["meta/episodes/chunk_index"] = [CHUNK_INDEX]
+        LATEST["meta/episodes/file_index"] = [FILE_INDEX]
+
+    def _get_lerobot_dataset(self, height: int, width: int) -> "LeRobotDataset":
+        """返回本进程复用的数据集实例，避免每录一集都重载全部 Parquet。"""
+        if self._dataset is None:
+            self._dataset = self._open_lerobot_dataset(height, width)
+        SHAPE = tuple(self._dataset.features.get(LEROBOT_IMAGE_KEY, {}).get("shape", ()))
+        if SHAPE != (height, width, 3):
+            raise ValueError(f"腕部图像尺寸 {height}x{width} 与数据集已有 {SHAPE} 不一致")
+        return self._dataset
+
+    def _close_lerobot_dataset(self) -> None:
+        """释放复用的数据集实例；writer 已在每集收尾时关闭。"""
+        with self._lerobot_lock:
+            self._dataset = None
+
     def _open_lerobot_dataset(self, height: int, width: int) -> "LeRobotDataset":
-        """已存在则打开继续追加 episode，不存在则按当前图像尺寸新建。"""
+        """首次写入时打开已有数据集，不存在则按当前图像尺寸新建。"""
         from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
+        self._prepare_parquet_cache()
         ROOT = self.lerobot_root
         INFO_PATH = ROOT / "meta" / "info.json"
         if INFO_PATH.is_file():
             DATASET = LeRobotDataset(repo_id=LEROBOT_REPO_ID, root=ROOT)
-            SHAPE = tuple(DATASET.features.get(LEROBOT_IMAGE_KEY, {}).get("shape", ()))
-            if SHAPE != (height, width, 3):
-                raise ValueError(f"腕部图像尺寸 {height}x{width} 与数据集已有 {SHAPE} 不一致")
+            self._write_cache_marker()
             return DATASET
         if ROOT.exists():
             raise RuntimeError(f"{ROOT} 已存在但缺少 meta/info.json，请先清理该目录")
@@ -410,6 +460,73 @@ class MonitorSimulateManager(BaseService):
             robot_type=LEROBOT_ROBOT_TYPE,
             use_videos=False,
         )
+
+    def _dataset_signature(self) -> dict[str, Any]:
+        """数据集当前指纹：集数、帧数与 episodes 元信息修改时间。"""
+        INFO_PATH = self.lerobot_root / "meta" / "info.json"
+        EPISODES_DIR = self.lerobot_root / "meta" / "episodes"
+        if not INFO_PATH.is_file():
+            return {}
+        try:
+            INFO = json.loads(INFO_PATH.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return {
+            "episodes": INFO.get("total_episodes"),
+            "frames": INFO.get("total_frames"),
+            "episodes_mtime": EPISODES_DIR.stat().st_mtime if EPISODES_DIR.exists() else 0.0,
+        }
+
+    def _prepare_parquet_cache(self) -> None:
+        """加载前保证 Arrow 缓存只有一份：对得上就复用，对不上就删掉重建。"""
+        if not HF_DATASETS_CACHE_DIR.is_dir():
+            return
+
+        SIGNATURE = self._dataset_signature()
+        MARKER = HF_DATASETS_CACHE_DIR / CACHE_MARKER_NAME
+        PARQUET_DIR = HF_DATASETS_CACHE_DIR / "parquet"
+        try:
+            CACHED = json.loads(MARKER.read_text(encoding="utf-8")) if MARKER.is_file() else None
+        except (OSError, ValueError):
+            CACHED = None
+        if CACHED == SIGNATURE and PARQUET_DIR.is_dir() and any(PARQUET_DIR.iterdir()):
+            print(f"[MonitorSimulate] 复用数据集缓存 {HF_DATASETS_CACHE_DIR}")
+            return
+
+        shutil.rmtree(HF_DATASETS_CACHE_DIR, ignore_errors=True)
+        print(f"[MonitorSimulate] 数据集已变化，重建缓存 {HF_DATASETS_CACHE_DIR}")
+
+    def _write_cache_marker(self) -> None:
+        """加载成功后写下指纹，下次启动据此判断能否直接复用。"""
+        try:
+            MARKER = HF_DATASETS_CACHE_DIR / CACHE_MARKER_NAME
+            MARKER.parent.mkdir(parents=True, exist_ok=True)
+            MARKER.write_text(json.dumps(self._dataset_signature(), ensure_ascii=False), encoding="utf-8")
+        except OSError as e:
+            print(f"[MonitorSimulate] 缓存指纹写入失败: {e}")
+
+    def _clear_parquet_cache(self) -> None:
+        """进程退出/卸载时删除本实例的 Arrow 副本，避免多次启动累积多份。"""
+        if not HF_DATASETS_CACHE_DIR.is_dir():
+            return
+        shutil.rmtree(HF_DATASETS_CACHE_DIR, ignore_errors=True)
+        print(f"[MonitorSimulate] 已清理数据集缓存 {HF_DATASETS_CACHE_DIR}")
+
+    def _install_exit_hooks(self) -> None:
+        """正常退出走 atexit；被 IDE/命令行 kill 走 SIGTERM，两条路都要清缓存。"""
+        atexit.register(self._clear_parquet_cache)
+        if threading.current_thread() is not threading.main_thread():
+            return
+        try:
+            signal.signal(signal.SIGTERM, self._on_terminate)
+        except (ValueError, OSError) as e:
+            print(f"[MonitorSimulate] SIGTERM 处理注册失败: {e}")
+
+    def _on_terminate(self, signum: int, frame: Any) -> None:
+        """收到 SIGTERM 先删缓存，再恢复默认行为退出，保证不留第二份。"""
+        self._clear_parquet_cache()
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
 
     @staticmethod
     def _build_lerobot_features(height: int, width: int) -> dict[str, dict]:
@@ -460,7 +577,7 @@ class MonitorSimulateManager(BaseService):
         if episode_index is None or not self.lerobot_root.is_dir():
             return []
         import pandas as pd
-        from lerobot.datasets.lerobot_dataset import LeRobotDataset
+        from lerobot.datasets.lerobot_dataset import LeRobotDatasetMetadata
 
         from simulate.arm_simulate.arm_actor import GRIPPER_MAX_M
 
@@ -475,8 +592,9 @@ class MonitorSimulateManager(BaseService):
             COLUMNS.append(LEROBOT_IMAGE_KEY)
 
         with self._lerobot_lock:
-            DATASET = LeRobotDataset(repo_id=LEROBOT_REPO_ID, root=self.lerobot_root)
-            DATA_PATH = self.lerobot_root / DATASET.meta.get_data_file_path(episode_index)
+            # 只读 meta 定位文件，不构造 LeRobotDataset，避免把全部 Parquet 载入 Arrow 缓存
+            META = LeRobotDatasetMetadata(repo_id=LEROBOT_REPO_ID, root=self.lerobot_root)
+            DATA_PATH = self.lerobot_root / META.get_data_file_path(episode_index)
             DATA = pd.read_parquet(DATA_PATH, columns=COLUMNS)
         ROWS = DATA[DATA["episode_index"] == episode_index].to_dict("records")
 

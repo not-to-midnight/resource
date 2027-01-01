@@ -1,0 +1,25 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "车机执行端（TCP 8888）",
+            "type": "debugpy",
+            "request": "launch",
+            "subProcess": false,
+            "program": "/home/robuster/work/newproj/control/robot_server.py",
+            "python": "/home/robuster/miniconda3/bin/python",
+            "env": {
+                "PYTHONHOME": "",
+                "PYTHONPATH": ""
+            },
+            "cwd": "/home/robuster/work/newproj/control",
+            "console": "integratedTerminal",
+            "args": [
+                "--record-script",
+                "/home/robuster/work/newproj/train/record_grab.py",
+                "--record-output",
+                "/home/robuster/work/newproj/real_grasp_records"
+            ]
+        }
+    ]
+}

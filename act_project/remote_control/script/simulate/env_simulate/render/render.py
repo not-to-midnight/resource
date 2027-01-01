@@ -31,12 +31,14 @@ def render_loop(
     env: EnvActor,
     actor: ArmActor,
     cube_actor: Optional[CubeActor] = None,
+    render_views: bool = True,
 ) -> None:
+    """render_views=False 时只渲染腕部相机：采集实例不需要固定视角/第三人称画面。"""
     try:
         MODEL = env.model
-        renderer = mujoco.Renderer(MODEL, HEIGHT, WIDTH)
         wrist_renderer = mujoco.Renderer(MODEL, HEIGHT, WIDTH)
-        chase_renderer = mujoco.Renderer(MODEL, HEIGHT, WIDTH)
+        renderer = mujoco.Renderer(MODEL, HEIGHT, WIDTH) if render_views else None
+        chase_renderer = mujoco.Renderer(MODEL, HEIGHT, WIDTH) if render_views else None
     except Exception as e:
         import traceback
         print(f"[render] 模型初始化失败: {e}")
@@ -69,8 +71,11 @@ def render_loop(
             cube_actor.apply_to_sim()
         env.step(SUBSTEPS)  # 仿真步进/物理模拟计算
 
-        renderer.update_scene(env.data, camera=cam)
-        jpg_bytes = _encode_jpeg(renderer.render())
+        renderer_frame = b""
+        chase_frame = b""
+        if render_views:
+            renderer.update_scene(env.data, camera=cam)
+            renderer_frame = _encode_jpeg(renderer.render())
 
         # 腕部相机参数可在线调节：渲染前把最新 pos/fovy 写进模型并重算相机世界位姿
         # 注意：mjModel.cam_fovy 的单位是度（不是弧度）
@@ -82,10 +87,11 @@ def render_loop(
         wrist_renderer.update_scene(env.data, camera="wrist_cam")
         wrist_jpg_bytes = _encode_jpeg(wrist_renderer.render())
 
-        chase_renderer.update_scene(env.data, camera="chase_cam")
-        chase_jpg_bytes = _encode_jpeg(chase_renderer.render())
+        if render_views:
+            chase_renderer.update_scene(env.data, camera="chase_cam")
+            chase_frame = _encode_jpeg(chase_renderer.render())
 
-        actor.set_frames(jpg_bytes, wrist_jpg_bytes, chase_jpg_bytes)
+        actor.set_frames(renderer_frame, wrist_jpg_bytes, chase_frame)
 
         if stop_event.wait(1.0 / FPS):
             return

@@ -575,7 +575,7 @@
 						<div class="position-item"><span>J4 腕 1</span><strong id="current3">--°</strong><span id="power3" class="power-state unknown">上力未知</span></div>
 						<div class="position-item"><span>J5 腕 2</span><strong id="current4">--°</strong><span id="power4" class="power-state unknown">上力未知</span></div>
 						<div class="position-item"><span>J6 腕旋</span><strong id="current5">--°</strong><span id="power5" class="power-state unknown">上力未知</span></div>
-						<div class="position-item"><span>夹爪角度</span><strong id="currentGripper">--°</strong><span id="gripperPower" class="power-state unknown">上力未知</span></div>
+						<div class="position-item"><span>夹爪张开度</span><strong id="currentGripper">--</strong><span id="gripperPower" class="power-state unknown">上力未知</span></div>
 					</div>
 				</section>
 				<section class="panel">
@@ -601,8 +601,8 @@
 						</div>
 						<div class="actions">
 							<button id="openBtn" class="btn neutral">张开</button><button id="closeBtn" class="btn neutral">夹紧</button>
-							<div class="gripper-value"><span>目标夹爪角度</span><strong id="gripperValue">--°</strong></div>
-							<label class="gripper-slider"><span>-73° 张开</span><input id="gripperSlider" type="range" min="-73" max="92" step="1" value="92"><span>92° 夹紧</span></label>
+							<div class="gripper-value"><span>目标张开度</span><strong id="gripperValue">--</strong></div>
+							<label class="gripper-slider"><span>0 夹紧</span><input id="gripperSlider" type="range" min="0" max="100" step="1" value="0"><span>100 张开</span></label>
 							<div class="key-help">快捷键：o 张开 · c 夹紧</div>
 						</div>
 					</section>
@@ -617,6 +617,26 @@
 						</div>
 					</section>
 				</div>
+				<section class="panel camera-panel">
+					<div class="panel-head"><h2>真机抓取与录制</h2><span class="subtle">循环每轮自动放置 · 手动抓取不自动放置</span></div>
+					<div class="actions">
+						<label for="grabEpisodes">循环次数 <input id="grabEpisodes" type="number" min="1" max="10000" step="1" value="1"></label>
+						<label><input id="grabSave" type="checkbox" disabled> 录制抓取（不录放置）</label>
+						<fieldset class="span2" id="grabStrategies" disabled>
+							<legend>循环抓取策略（每轮从所选策略随机选一种）</legend>
+							<label><input type="checkbox" value="color" checked> 颜色</label>
+							<label><input type="checkbox" value="aruco" checked> 图形（ArUco）</label>
+							<label><input type="checkbox" value="dnn" checked> DNN</label>
+						</fieldset>
+						<button id="grabRecord" class="btn primary" disabled>开始循环抓取</button>
+						<button id="grabStop" class="btn neutral" disabled>中断循环抓取</button>
+						<button data-grab="aruco" class="btn neutral" disabled>ArUco 抓取</button>
+						<button data-grab="color" class="btn neutral" disabled>颜色抓取</button>
+						<button data-grab="dnn" class="btn neutral" disabled>DNN 抓取</button>
+						<div id="grabStatus" class="subtle span2" role="status">等待机器人状态…</div>
+						<div id="grabError" class="subtle span2" role="alert" hidden></div>
+					</div>
+				</section>
 				<section class="panel camera-panel">
 					<div class="panel-head">
 						<h2>机器人摄像头</h2><span class="subtle">默认关闭 · 勾选后才采集和传输</span>
@@ -679,6 +699,11 @@
 				connected = false,
 				baseMoving = false,
 				actionBusy = false,
+				grabRunning = false,
+				grabStarting = false,
+				grabStopping = false,
+				grabIsLoop = false,
+				camerasPaused = false,
 				jointBusy = false,
 				stateRequestId = 0,
 				lastRenderedStateId = 0,
@@ -734,10 +759,34 @@
 				$("statusText").textContent = connected ? (working ? "已连接 · 工作状态" : "已连接 · 休息状态") : "机器人未连接";
 				$("statusDot").classList.toggle("online", connected);
 				$("modeText").textContent = working ? "工作中" : "已锁定";
-				document.querySelectorAll("[data-joint],#openBtn,#closeBtn").forEach(b => b.disabled = !connected || !working || actionBusy);
-				slider.disabled = !connected || !working || actionBusy;
-				$("workBtn").disabled = !connected || working || actionBusy;
-				$("restBtn").disabled = !connected || !working || actionBusy
+				const grabBusy = grabStarting || grabRunning || grabStopping;
+				$("grabStop").disabled = !connected || !grabRunning || !grabIsLoop || grabStopping;
+				const locked = !connected || actionBusy || grabBusy;
+				document.querySelectorAll("[data-joint],#openBtn,#closeBtn").forEach(b => b.disabled = locked || !working);
+				document.querySelectorAll("[data-dir]").forEach(b => b.disabled = locked);
+				document.querySelectorAll("#grabRecord,#grabEpisodes,#grabSave,#grabStrategies,[data-grab]").forEach(b => b.disabled = locked || !working || baseMoving);
+				slider.disabled = locked || !working;
+				$("workBtn").disabled = locked || working;
+				$("restBtn").disabled = locked || !working;
+				if (camerasPaused !== grabBusy) {
+					camerasPaused = grabBusy;
+					for (const name of ["wrist", "front"]) {
+						const toggle = $(`${name}CameraToggle`);
+						toggle.disabled = grabBusy;
+						setCamera(name, !grabBusy && toggle.checked);
+						if (grabBusy) $(`${name}CameraText`).textContent = "抓取期间暂停预览";
+					}
+				}
+			}
+
+			function renderGrab(grab) {
+				grabRunning = grab.state === "running";
+				grabIsLoop = !grab.strategy && grab.episodes > 0;
+				const status = {idle: working ? "尚未开始" : "请先点击「进入工作状态」，再选择抓取模式", running: "执行中", finished: "流程已完成", failed: "执行失败", stopped: "已停止"};
+				const mode = grab.strategy ? `${grab.strategy} 手动抓取` : grab.episodes ? `循环抓取（${grab.episodes} 轮）` : "";
+				const recording = mode && typeof grab.record === "boolean" ? (grab.record ? "已选录制" : "不录制") : "";
+				const detail = grab.error || (grab.state === "failed" && grab.exit_code != null ? `退出码 ${grab.exit_code}` : "");
+				$("grabStatus").textContent = [mode, recording, status[grab.state], grab.dry_run && "空跑，无实际录制", detail, grab.output && `机器人输出目录：${grab.output}`].filter(Boolean).join(" · ");
 			}
 
 			function renderPower(id, state) {
@@ -763,11 +812,11 @@
 				if (Array.isArray(servoStates) && servoStates.length === 6) servoStates.forEach((v, i) => renderPower("power" + i, v));
 				if (data.gripper_value !== undefined) {
 					const raw = Number(data.gripper_value);
-					$("currentGripper").textContent = Number.isFinite(raw) ? raw + "°" : "未知";
+					$("currentGripper").textContent = Number.isFinite(raw) ? String(raw) : "未知";
 					if (document.activeElement !== slider && Number.isFinite(raw)) {
-						const value = Math.max(-73, Math.min(92, raw));
+						const value = Math.max(0, Math.min(100, raw));
 						slider.value = value;
-						$("gripperValue").textContent = value + "°"
+						$("gripperValue").textContent = String(value)
 					}
 				}
 				if ("gripper_enabled" in data) renderPower("gripperPower", data.gripper_enabled);
@@ -775,6 +824,7 @@
 					hour12: false
 				});
 				working = Boolean(data.work_enabled);
+				if (data.grab) renderGrab(data.grab);
 				connected = true;
 				updateControls()
 			}
@@ -809,13 +859,69 @@
 					renderState(data, requestId);
 					if (!silent) message("状态已刷新")
 				} catch (e) {
+					if (requestId < lastRenderedStateId) return;
 					connected = false;
+					$("grabStatus").textContent = "无法读取机器人状态，抓取按钮暂不可用";
 					updateControls();
 					if (!silent) message(e.message, true)
 				}
 			}
+			async function startGrab(payload) {
+				if (!connected || !working || actionBusy || grabStarting || grabRunning || grabStopping || baseMoving || jointBusy) return;
+				grabStarting = true;
+				const errorText = $("grabError");
+				errorText.hidden = true;
+				$("grabStatus").textContent = "正在启动抓取任务…";
+				updateControls();
+				try {
+					const data = await api(payload, 15000);
+					lastRenderedStateId = ++stateRequestId;
+					renderGrab(data.grab);
+				} catch (e) {
+					const detail = e.name === "AbortError" ? "等待机器人回复超时" : e.message;
+					errorText.textContent = `未确认抓取已启动：${detail}`;
+					errorText.hidden = false;
+					$("grabStatus").textContent = "正在重新读取机器人状态…";
+					await refresh(true);
+				} finally {
+					grabStarting = false;
+					updateControls();
+				}
+			}
+			$("grabRecord").onclick = () => {
+				const episodes = $("grabEpisodes").valueAsNumber;
+				if (!Number.isInteger(episodes) || episodes < 1 || episodes > 10000) {
+					$("grabStatus").textContent = "请输入 1～10000 的整数轮数";
+					return;
+				}
+				const strategies = Array.from(document.querySelectorAll("#grabStrategies input:checked"), input => input.value);
+				if (!strategies.length) {
+					$("grabStatus").textContent = "请至少勾选一种循环抓取策略";
+					return;
+				}
+				startGrab({cmd: "grab_record", episodes, strategies, record: $("grabSave").checked});
+			};
+			$("grabStop").onclick = async () => {
+				grabStopping = true;
+				updateControls();
+				try {
+					const data = await api({cmd: "stop"});
+					lastRenderedStateId = ++stateRequestId;
+					renderGrab(data.grab);
+				} catch (e) {
+					message(`未确认循环已中断：${e.message}`, true);
+				} finally {
+					await refresh(true);
+					grabStopping = false;
+					updateControls();
+				}
+			};
+			document.querySelectorAll("[data-grab]").forEach(button => {
+				button.onclick = () => startGrab({cmd: "grab_manual", strategy: button.dataset.grab, record: $("grabSave").checked});
+			});
+
 			async function moveJoint(i, direction) {
-				if (!working || jointBusy || actionBusy) return;
+				if (!connected || !working || jointBusy || actionBusy || grabStarting || grabRunning || grabStopping) return;
 				jointBusy = true;
 				const next = [...angles];
 				next[i] += direction * STEP;
@@ -862,9 +968,9 @@
 					await api({
 						cmd: opening ? "gripper_open" : "gripper_close"
 					});
-					const value = opening ? -73 : 92;
+					const value = opening ? 100 : 0;
 					slider.value = value;
-					$("gripperValue").textContent = value + "°";
+					$("gripperValue").textContent = String(value);
 					message(opening ? "夹爪已张开" : "夹爪已夹紧");
 					setTimeout(() => refresh(true), 500)
 				} catch (e) {
@@ -879,8 +985,8 @@
 						cmd: "gripper_angle",
 						angle
 					});
-					$("gripperValue").textContent = angle + "°";
-					message(`夹爪目标角度 → ${angle}°`);
+					$("gripperValue").textContent = String(angle);
+					message(`夹爪张开度 → ${angle}`);
 					setTimeout(() => refresh(true), 500)
 				} catch (e) {
 					message(e.message, true);
@@ -892,10 +998,10 @@
 			$("refreshBtn").onclick = () => refresh();
 			$("openBtn").onclick = () => setGripperPreset(true);
 			$("closeBtn").onclick = () => setGripperPreset(false);
-			slider.addEventListener("input", () => $("gripperValue").textContent = slider.value + "°");
+			slider.addEventListener("input", () => $("gripperValue").textContent = slider.value);
 			slider.addEventListener("change", setGripperAngle);
 			async function startBase(dir, element = null) {
-				if (baseMoving || actionBusy) return;
+				if (!connected || baseMoving || actionBusy || grabStarting || grabRunning || grabStopping) return;
 				const [vx, wz] = BASE[dir];
 				try {
 					await api({
@@ -904,6 +1010,7 @@
 						wz
 					});
 					baseMoving = true;
+					updateControls();
 					(element || document.querySelector(`[data-dir="${dir}"]`))?.classList.add("active");
 					message("底盘移动中，松手停车")
 				} catch (err) {
@@ -913,6 +1020,7 @@
 			async function stopBase() {
 				if (!baseMoving) return;
 				baseMoving = false;
+				updateControls();
 				document.querySelectorAll("[data-dir]").forEach(b => b.classList.remove("active"));
 				try {
 					await api({
@@ -1037,7 +1145,13 @@
 			});
 
 			document.addEventListener("keydown", e => {
-				if (e.target.matches("input,textarea,select") || actionBusy) return;
+				if (e.target.matches("input,textarea,select")) return;
+				if (e.code === "Space") {
+					e.preventDefault();
+					if (!e.repeat) emergencyStop();
+					return;
+				}
+				if (!connected || actionBusy || grabStarting || grabRunning || grabStopping) return;
 				const key = e.key.toLowerCase();
 				if (ARROW_DIR[e.key]) {
 					e.preventDefault();
@@ -1053,10 +1167,6 @@
 				else if (key === "o") setGripperPreset(true);
 				else if (key === "c") setGripperPreset(false);
 				else if (key === "p") refresh();
-				else if (e.code === "Space") {
-					e.preventDefault();
-					emergencyStop()
-				}
 			});
 			document.addEventListener("keyup", e => {
 				if (ARROW_DIR[e.key]) {
@@ -1074,7 +1184,7 @@
 			});
 			refresh();
 			setInterval(() => {
-				if (!actionBusy && !baseMoving) refresh(true)
+				if (!grabStarting && (grabRunning || (!actionBusy && !baseMoving))) refresh(true)
 			}, 1500);
 
 		</script>

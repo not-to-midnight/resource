@@ -1,6 +1,7 @@
 """全局常量与路径。"""
 
 import os
+from pathlib import Path
 
 WIDTH, HEIGHT, FPS = 640, 480, 30
 URDF = (
@@ -64,7 +65,36 @@ IK_PREGRASP_HOVER_M = 0.08  # 抓取前悬停在 cube 中心正上方的高度�
 IK_GRASP_TCP_BELOW_M = 0.010#
 IK_GRASP_LIFT_M = 0.08  # 抓取后沿世界 Z 抬升的高度（米）
 
+# ACT 策略推理：与训练数据保持同一套字段（7 维 state、腕部 RGB、任务描述）
+POLICY_CHECKPOINT = (
+    "/data/lab416/robotdata/train_output/act_v2"
+    "/checkpoints/030000/pretrained_model"
+)
+POLICY_TASK = "grasp the cube"
+POLICY_ROBOT_TYPE = "mycobot_280_pi"
+POLICY_MAX_STEPS = 150  # 30fps 下约 5 秒；到上限仍未把方块抬起即判失败
+POLICY_EXEC_STEPS = 5  # 每个 action chunk 只执行前 N 步就重新规划，避免长开环漂移
+
 # 第一人称（腕部）相机：挂在 gripper_base body 上，坐标是夹爪局部系
 # pos = [x, y, z]（米）：x=右、y=上、z=前（指尖方向）
-WRIST_CAM_POS = [-0.017, 0.0, 0.009]
-WRIST_CAM_FOVY_DEG = 59.0  # 垂直视场角（度）
+WRIST_CAM_POS = [-0.017, 0.0, 0.005]
+WRIST_CAM_FOVY_DEG = 70.0  # 垂直视场角（度）
+
+# ---- 多实例并行采集 ----
+# 用环境变量 SIM_INSTANCE 区分实例：0 = 主实例（三视角渲染 + 网页手动操作）
+# 1..N = 采集实例（只渲染腕部相机，自动循环采集，写各自独立的数据集目录）
+SIM_INSTANCE = int(os.environ.get("SIM_INSTANCE", "0"))
+SIM_DATASET_TAG = os.environ.get("SIM_DATASET_TAG", "v2")  # 数据方案版本，换方案就换目录避免混采
+SERVER_PORT = 8080 + SIM_INSTANCE  # 每个实例一个网页端口，互不抢占
+RENDER_VIEWS = SIM_INSTANCE == 0  # 采集实例不渲染固定视角/第三人称，省 CPU
+LEROBOT_DIRNAME = (
+    f"lerobot_{SIM_DATASET_TAG}" if SIM_INSTANCE == 0 else f"lerobot_{SIM_DATASET_TAG}_ws{SIM_INSTANCE}"
+)
+AUTO_COLLECT = SIM_INSTANCE > 0  # 采集实例启动即自动循环抓取并录制
+AUTO_COLLECT_COUNT = 100000  # 循环次数上限，实际由停止命令/进程退出结束
+
+# Hugging Face 数据集缓存：每个实例一份独立目录，多开时不会互相删对方的缓存
+HF_CACHE_ROOT = Path("/data/lab416/robotdata/huggingcache")
+HF_DATASETS_CACHE_DIR = HF_CACHE_ROOT / f"datasets_inst{SIM_INSTANCE}"
+# 必须在 lerobot / datasets 导入之前设置，Arrow 副本才会落在这个实例目录里
+os.environ["HF_DATASETS_CACHE"] = str(HF_DATASETS_CACHE_DIR)

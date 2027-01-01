@@ -7,6 +7,7 @@ from typing import Any
 from function.LogicSystem import BaseService, LogicSystem
 from function.TaskHandle import TaskHandle
 from function.TaskSystem import TaskSystem
+from simulate.config import SERVER_PORT
 
 
 class ServerSimulateManager(BaseService):
@@ -15,7 +16,7 @@ class ServerSimulateManager(BaseService):
     # ---------- 生命周期 ----------
     def __init__(self) -> None:
         self._httpd: ThreadingHTTPServer | None = None
-        self._port: int = 8080
+        self._port: int = SERVER_PORT
         self._running: bool = False
 
     def init(self, *args: Any, **kwargs: Any) -> None:

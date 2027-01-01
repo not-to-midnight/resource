@@ -114,36 +114,25 @@ class ArmSimulateManager(BaseService):
         gripper_mm: Optional[float] = None,
         max_iter: int = 200,
     ) -> dict[str, Any]:
-        ACTOR = self.actor
-        if not ACTOR.begin_motion():
-            return {
-                "ok": False,
-                "busy": True,
-                "reason": "已有运动在执行，禁止并发 IK / 手动控制",
-            }
-        try:
-            RESULT = self.solve_to_pose(ACTOR, pos, rot, gripper_mm, max_iter)
-        except Exception:
-            ACTOR.end_motion()
-            raise
-        if not RESULT.get("ok"):
-            ACTOR.end_motion()
-            return RESULT
-        # 解算成功：不直接跳到终点角，交给轨迹线程平滑插值过去，
-        # 运动控制权由轨迹线程在结束时释放（期间手动/并发 IK 仍被禁止）
-        Q_START = RESULT.pop("_q_start")
-        Q_GOAL = RESULT.pop("_q_goal")
-        RESULT["duration_s"] = self.start_trajectory(ACTOR, Q_START, Q_GOAL)
+        SOLVED = self.solve_to_pose(self.actor, pos, rot, gripper_mm, max_iter)
+        if not SOLVED.get("ok"):
+            return SOLVED
+        RESULT = {K: V for K, V in SOLVED.items() if not K.startswith("_")}
+        RESULT.update(self._move_to(SOLVED["q_deg"]))
         return RESULT
 
-    def move_to_joints(self, angles_deg: Any, release_on_finish: bool = True) -> dict[str, Any]:
-        """关节空间移动：从当前关节角平滑插值到目标角（度），异步执行。
+    def move_tcp_offset(self, offset: Any, gripper_mm: Optional[float] = None) -> dict[str, Any]:
+        POSE = self.get_tcp_pose()
+        TARGET = [float(POSE["pos"][i]) + float(offset[i]) for i in range(3)]
+        return self.move_to_pose(TARGET, POSE["rot"], gripper_mm)
 
-        与 move_to_pose 一致：立即返回 duration_s，运动权由轨迹线程在结束时释放。
-        """
+    def move_to_joints(self, angles_deg: Any) -> dict[str, Any]:
         ANGLES = list(angles_deg)
         if len(ANGLES) != 6:
             raise ValueError(f"需要 6 个关节角，收到 {len(ANGLES)} 个")
+        return self._move_to(ANGLES)
+
+    def _move_to(self, angles_deg: Any) -> dict[str, Any]:
         ACTOR = self.actor
         if not ACTOR.begin_motion():
             return {
@@ -152,9 +141,9 @@ class ArmSimulateManager(BaseService):
                 "reason": "已有运动在执行，禁止并发 IK / 手动控制",
             }
         Q_START = np.array(ACTOR.get_arm_qpos(), dtype=float)
-        Q_GOAL = np.array([math.radians(v) for v in ANGLES], dtype=float)
+        Q_GOAL = np.array([math.radians(v) for v in angles_deg], dtype=float)
         try:
-            DURATION = self.start_trajectory(ACTOR, Q_START, Q_GOAL, release_on_finish=release_on_finish)
+            DURATION = self.start_trajectory(ACTOR, Q_START, Q_GOAL)
         except Exception:
             ACTOR.end_motion()
             raise
@@ -303,7 +292,7 @@ class ArmSimulateManager(BaseService):
             "pos_err_m": float(np.linalg.norm(TARGET_POS - mujoco_forward(q, MODEL, IK_DATA, QPOS_ADR, SITE_ID)[0])),#返回位置误差
         }
         if ok:
-            # 轨迹端点（内部键，move_to_pose 里弹出，不进 HTTP 响应）
+            # 轨迹端点（内部键，move_to_pose 过滤后不进 HTTP 响应；抓取流水线直接用）
             RESULT["_q_start"] = Q0.copy()
             RESULT["_q_goal"] = q[:6].copy()
         return RESULT

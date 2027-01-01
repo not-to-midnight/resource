@@ -3,7 +3,7 @@ from __future__ import annotations
 import threading
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
-from brain_controller.tool.arm_skill import move_arm, start_ik_simulate
+from brain_controller.tool.arm_skill import move_arm, start_act_grasp, start_ik_simulate
 from brain_controller.tool.scan_skill import scan_for_cube
 
 if TYPE_CHECKING:
@@ -78,14 +78,24 @@ def build_default_registry(vision: BrainActor, stop_event: threading.Event) -> S
         name="start_ik_simulate",
         description="先确认第一人称画面里有方块，再开始 IK 抓取模拟（悬停→下降→闭合→抬升）。",
         parameters={"gripper_mm": "夹爪闭合开口，毫米。可省略。", "record": "是否录制，布尔。可省略。"},
-        handler=lambda **kw: start_ik_simulate(vision=vision, stop_event=stop_event, **kw),
+        handler=lambda **kw: start_ik_simulate(stop_event=stop_event, **kw),
+        requires_wait=False,
+    ))
+    REGISTRY.register(SkillSpec(
+        name="start_act_grasp",
+        description="先确认第一人称画面里有方块，再用训练好的 ACT 策略逐帧推理完成抓取（不走 IK 流水线）。",
+        parameters={
+            "checkpoint": "ACT checkpoint 目录，可省略，默认用配置里的最新模型。",
+            "record": "是否录制，布尔。可省略。",
+        },
+        handler=lambda **kw: start_act_grasp(stop_event=stop_event, **kw),
         requires_wait=False,
     ))
     REGISTRY.register(SkillSpec(
         name="scan_for_cube",
         description="腕部相机逐格扫描工作空间，用几何投影判断方块是否进入视野。返回是否找到以及找到时的关节构型。",
         parameters={},
-        handler=lambda **kw: scan_for_cube(stop_event),
+        handler=lambda **kw: scan_for_cube(vision, stop_event),
         requires_wait=False,
     ))
     return REGISTRY

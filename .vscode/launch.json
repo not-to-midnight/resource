@@ -1,12 +1,13 @@
 {
-    // 使用 IntelliSense 了解相关属性。 
+    // 使用 IntelliSense 了解相关属性。
     // 悬停以查看现有属性的描述。
     // 欲了解更多信息，请访问: https://go.microsoft.com/fwlink/?linkid=830387
     "version": "0.2.0",
     "configurations": [
         {
-            // F5 默认启动整个仿真系统（LogicSys 批量注册 arm / cube 等 manager）
-            "name": "StartBoot: 仿真系统",
+            // F5 默认启动整个仿真系统：LogicSys 注册并初始化全部 Manager，
+            // 其中 ServerSimulateManager 会拉起仿真网页 http://127.0.0.1:8080
+            "name": "仿真系统（网页 8080）",
             "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/act_project/remote_control/script/function/startboot.py",
@@ -14,9 +15,92 @@
             "cwd": "${workspaceFolder}",
             "console": "integratedTerminal",
             "env": {
-                "MUJOCO_GL": "egl"
+                // 本机 NVIDIA 驱动与用户态库版本不一致，EGL 不可用，改用 OSMesa 软件渲染
+                "MUJOCO_GL": "osmesa",
+                "LD_PRELOAD": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+                "HF_HOME": "/data/lab416/robotdata/huggingcache",
+                "HF_HUB_CACHE": "/data/lab416/robotdata/huggingcache/hub"
             }
         },
+        {
+            // 真机网页控制台：前端转发到车机 robot_server.py（192.168.0.41:8888）
+            "name": "真机 Web 控制台（网页 8090）",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/act_project/remote_control/script/robot_controller/web_controller.py",
+            "python": "/home/lab416/anaconda3/envs/act_env/bin/python",
+            "cwd": "${workspaceFolder}/act_project/remote_control/script",
+            "console": "integratedTerminal",
+            "args": []
+        },
+
+        // ---- 并行采集实例：只渲染腕部相机，启动即自动循环抓取并录制 ----
+        // 数据分别写入 /data/lab416/robotdata/lerobot_ws{1..4}，采集完用 lerobot-edit-dataset merge 合并
+        {
+            "name": "采集实例 1（网页 8081）",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/act_project/remote_control/script/function/startboot.py",
+            "python": "/home/lab416/anaconda3/envs/act_env/bin/python",
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "env": {
+                "SIM_INSTANCE": "1",
+                "MUJOCO_GL": "osmesa",
+                "LD_PRELOAD": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+                "HF_HOME": "/data/lab416/robotdata/huggingcache",
+                "HF_HUB_CACHE": "/data/lab416/robotdata/huggingcache/hub"
+            }
+        },
+        {
+            "name": "采集实例 2（网页 8082）",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/act_project/remote_control/script/function/startboot.py",
+            "python": "/home/lab416/anaconda3/envs/act_env/bin/python",
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "env": {
+                "SIM_INSTANCE": "2",
+                "MUJOCO_GL": "osmesa",
+                "LD_PRELOAD": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+                "HF_HOME": "/data/lab416/robotdata/huggingcache",
+                "HF_HUB_CACHE": "/data/lab416/robotdata/huggingcache/hub"
+            }
+        },
+        {
+            "name": "采集实例 3（网页 8083）",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/act_project/remote_control/script/function/startboot.py",
+            "python": "/home/lab416/anaconda3/envs/act_env/bin/python",
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "env": {
+                "SIM_INSTANCE": "3",
+                "MUJOCO_GL": "osmesa",
+                "LD_PRELOAD": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+                "HF_HOME": "/data/lab416/robotdata/huggingcache",
+                "HF_HUB_CACHE": "/data/lab416/robotdata/huggingcache/hub"
+            }
+        },
+        {
+            "name": "采集实例 4（网页 8084）",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/act_project/remote_control/script/function/startboot.py",
+            "python": "/home/lab416/anaconda3/envs/act_env/bin/python",
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "env": {
+                "SIM_INSTANCE": "4",
+                "MUJOCO_GL": "osmesa",
+                "LD_PRELOAD": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+                "HF_HOME": "/data/lab416/robotdata/huggingcache",
+                "HF_HUB_CACHE": "/data/lab416/robotdata/huggingcache/hub"
+            }
+        },
+
         {
             "name": "Python Debugger: Current File",
             "type": "debugpy",
@@ -26,7 +110,10 @@
             "cwd": "${workspaceFolder}",
             "console": "integratedTerminal",
             "env": {
-                "MUJOCO_GL": "egl"
+                "MUJOCO_GL": "osmesa",
+                "LD_PRELOAD": "/usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+                "HF_HOME": "/data/lab416/robotdata/huggingcache",
+                "HF_HUB_CACHE": "/data/lab416/robotdata/huggingcache/hub"
             }
         }
     ]

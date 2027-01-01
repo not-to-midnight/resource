@@ -117,6 +117,7 @@ def default_services() -> List[Type[BaseService]]:
     from simulate.env_simulate.env_simulate_manager import EnvSimulateManager
     from simulate.grasp_simulate.grasp_simulate_manager import GraspSimulateManager
     from simulate.monitor_simulate.monitor_simulate_manager import MonitorSimulateManager
+    from simulate.policy_simulate.policy_simulate_manager import PolicySimulateManager
     from simulate.server_simulate.server_simulate_manager import ServerSimulateManager
 
     services: List[Type[BaseService]] = [
@@ -126,6 +127,7 @@ def default_services() -> List[Type[BaseService]]:
         GraspSimulateManager,
         BrainController,
         MonitorSimulateManager,
+        PolicySimulateManager,
         ServerSimulateManager,
     ]
     return services

@@ -234,7 +234,7 @@ class ControlHandler(BaseHTTPRequestHandler):
         allowed = {
             "get_angles", "stop", "work_pose", "rest_pose",
             "gripper_open", "gripper_close", "gripper_angle",
-            "base", "base_stop", "move",
+            "base", "base_stop", "move", "grab_record", "grab_manual",
         }
         if command not in allowed:
             self._json_response({"ok": False, "error": f"不支持的命令: {command!r}"}, 400)
@@ -257,10 +257,16 @@ class ControlHandler(BaseHTTPRequestHandler):
                 "cmd": "gripper_angle",
                 "angle": float(payload.get("angle")),
             }
+        elif command == "grab_record":
+            robot_payload = {"cmd": command, "episodes": payload.get("episodes"), "record": payload.get("record", True)}
+            if "strategies" in payload:
+                robot_payload["strategies"] = payload["strategies"]
+        elif command == "grab_manual":
+            robot_payload = {"cmd": command, "strategy": payload.get("strategy"), "record": payload.get("record", False)}
         else:
             robot_payload = {"cmd": command}
 
-        timeout = 70 if command == "rest_pose" else 35 if command == "work_pose" else 5
+        timeout = 70 if command == "rest_pose" else 35 if command == "work_pose" else 12 if command in ("grab_record", "grab_manual") else 5
         self._forward(robot_payload, timeout=timeout)
 
     def _terminal_allowed(self) -> bool:

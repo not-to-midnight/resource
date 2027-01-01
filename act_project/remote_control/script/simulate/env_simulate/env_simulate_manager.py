@@ -20,7 +20,7 @@ if _PROJECT_ROOT not in sys.path:
 from function.LogicSystem import BaseService, LogicSystem
 from function.TaskHandle import TaskHandle
 from function.TaskSystem import TaskSystem
-from simulate.config import MESH_DIR, URDF
+from simulate.config import MESH_DIR, RENDER_VIEWS, URDF
 from simulate.cube_simulate.cube_simulate_manager import CubeSimulateManager
 from simulate.env_simulate.env_actor import EnvActor
 from simulate.env_simulate.render.mjcf import build_mjcf
@@ -56,7 +56,7 @@ class EnvSimulateManager(BaseService):
         STOP_EVENT = threading.Event()
 
         def run() -> None:
-            render_loop(STOP_EVENT, self._actor, ARM_ACTOR, CUBE_ACTOR)
+            render_loop(STOP_EVENT, self._actor, ARM_ACTOR, CUBE_ACTOR, RENDER_VIEWS)
 
         HANDLE = TaskHandle("env-render", run, STOP_EVENT)
         TaskSystem.getInstance().submit(HANDLE)

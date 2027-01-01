@@ -9,6 +9,9 @@
     img { border: 1px solid #444; max-width: 100%; }
     .panel { background: #1b1b1b; border: 1px solid #333; border-radius: 8px; padding: 16px; min-width: 240px; }
     .panel.record-panel { width: 340px; min-width: 340px; }
+    .record-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+    .panel .record-header h3 { margin: 0; }
+    .record-count { color: #b5cea8; font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
     .panel.brain-panel { width: 360px; min-width: 360px; }
     .brain-panel input[type=text] { width: 100%; box-sizing: border-box; background: #262626; color: #eee; border: 1px solid #444; border-radius: 4px; padding: 6px; margin-top: 4px; }
     .brain-history { margin-top: 10px; max-height: 200px; overflow-y: auto; }
@@ -37,6 +40,12 @@
     input[type=file] { background: #262626; color: #b5cea8; border: 1px dashed #444; border-radius: 5px; padding: 4px 6px; margin-top: 8px; width: 100%; font-size: 12px; }
     .recordlist { margin-top: 12px; max-height: 280px; overflow-y: auto; }
     .recorditem { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px; border: 1px solid #2a2a2a; border-radius: 5px; margin-bottom: 6px; font-size: 12px; gap: 6px; }
+    .recorditem.success { border-color: #3f9b55; }
+    .recorditem.failed { border-color: #c94f4f; }
+    .recorditem.lost { border-color: #555; opacity: 0.6; }
+    .recorditem .result-success { color: #72d68a; }
+    .recorditem .result-failed { color: #ef7777; }
+    .recorditem .result-lost { color: #999; }
     .recorditem .id { font-family: monospace; color: #9cdcfe; }
     .recorditem .meta { color: #b5cea8; white-space: nowrap; }
     .recorditem button { margin-top: 0; padding: 3px 8px; font-size: 12px; }
@@ -104,7 +113,10 @@
         </div>
       </div>
       <div class="panel record-panel">
-        <h3>记录导入 / 复现</h3>
+        <div class="record-header">
+          <h3>记录导入 / 复现</h3>
+          <span id="recordcount" class="record-count" role="status">记录总数：—</span>
+        </div>
         <input id="fileinput" type="file" accept=".json">
         <button onclick="importPicked()">导入记录</button>
         <button onclick="refreshRecords()">刷新列表</button>
@@ -395,32 +407,45 @@
     }
 
     async function refreshRecords() {
+      const box = document.getElementById('recordlist');
+      const count = document.getElementById('recordcount');
       try {
         const resp = await fetch('/records/list');
         const data = await resp.json();
-        const box = document.getElementById('recordlist');
-        if (!data.ok) { box.innerHTML = '<div class="muted">读取失败</div>'; return; }
+        if (!resp.ok || !data.ok) {
+          count.textContent = '记录总数：—';
+          box.innerHTML = '<div class="muted">读取失败</div>';
+          return;
+        }
+        count.textContent = `记录总数：${data.records.length}`;
         if (!data.records.length) { box.innerHTML = '<div class="muted">暂无记录</div>'; return; }
         box.innerHTML = '';
         data.records.sort((a, b) => b.created_at - a.created_at);
         for (const rec of data.records) {
           const row = document.createElement('div');
-          row.className = 'recorditem';
+          // 没写进数据集就没有可复现的东西：状态标 write_failed，或帧数有值但 episode_index 为空
+          const invalid = rec.status === 'invalid';
+          const lostWrite = !invalid && (rec.status === 'write_failed' || (rec.episode_index === null && rec.frame_count > 0));
+          const success = rec.result?.grasp_success ?? rec.result?.ok ?? false;
+          const resultClass = (invalid || lostWrite) ? 'lost' : (success ? 'success' : 'failed');
+          const resultText = invalid ? '无效' : (lostWrite ? '未落盘' : (success ? '成功' : '失败'));
+          row.className = `recorditem ${resultClass}`;
           const ts = new Date(rec.created_at * 1000).toLocaleString();
+          const actions = lostWrite ? '' : `
+              <button class="replay" onclick="replayRecord('${rec.id}')">复现</button>
+              <button class="dl" onclick="downloadRecord('${rec.id}')">导出</button>`;
           row.innerHTML = `
             <div>
               <div class="id">${rec.id}</div>
-              <div class="meta">${ts} · ${rec.status} · ${rec.frame_count} 帧</div>
+              <div class="meta">${ts} · ${rec.status} · ${rec.frame_count} 帧 · <span class="result-${resultClass}">${resultText}</span></div>
             </div>
-            <div>
-              <button class="replay" onclick="replayRecord('${rec.id}')">复现</button>
-              <button class="dl" onclick="downloadRecord('${rec.id}')">导出</button>
-            </div>
+            <div>${actions}</div>
           `;
           box.appendChild(row);
         }
       } catch (e) {
-        document.getElementById('recordlist').innerHTML = '<div class="muted">请求出错</div>';
+        count.textContent = '记录总数：—';
+        box.innerHTML = '<div class="muted">请求出错</div>';
       }
     }
 
@@ -509,6 +534,7 @@
         if (!data.ok) return;
         const parts = [
           `状态：${data.state}`,
+          `模式：${data.mode === 'real' ? '真机' : '仿真'}`,
           `LLM：${data.llm_ready ? '已配置' : '未配置'}`,
           `目标：${data.goal || '-'}`,
           `图片：${data.use_images ? '开' : '关'}`,

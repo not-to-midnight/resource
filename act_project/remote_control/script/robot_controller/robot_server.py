@@ -19,6 +19,8 @@ import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from uuid import uuid4
 from typing import List, Optional
 
 DEFAULT_PORT = 8888
@@ -28,11 +30,11 @@ JOINT_COUNT = 6
 # 工作/初始姿态与安全折叠姿态（用户实测的 6 关节角，单位：度）
 WORK_ANGLES = [0.52, -0.26, -0.08, -1.23, -0.35, 45]
 REST_ANGLES = [-80.77, -137.28, 150.02, 47.19, -138.42, -20.47]
-# 夹爪实测反馈：-73° 完全张开，92° 完全夹紧。
-GRIPPER_OPEN_ANGLE = -73
-GRIPPER_CLOSE_ANGLE = 92
-GRIPPER_OPEN_VALUE = 255
+# 夹爪按官方接口约定取值 0~100：100 完全张开，0 完全夹紧。
+# 官方示例同样用 set_gripper_state(0) 张开、set_gripper_state(1) 夹紧，方向一致。
+GRIPPER_OPEN_VALUE = 100
 GRIPPER_CLOSE_VALUE = 0
+GRIPPER_SPEED = 50
 
 
 class Arm:
@@ -66,6 +68,19 @@ class Arm:
 
         self.mc = MyCobot("/dev/arm", 115200)
         print("机械臂已连接；按控制端 1 上电并进入工作姿态")
+
+    def close_serial(self) -> None:
+        self._get_serial_connection().close()
+
+    def open_serial(self) -> None:
+        self._get_serial_connection().open()
+
+    def _get_serial_connection(self):
+        # 旧版 MyCobot 未公开 open/close，但使用同一个 pySerial 对象。
+        for CONNECTION in (self.mc, getattr(self.mc, "_serial_port", None)):
+            if callable(getattr(CONNECTION, "open", None)) and callable(getattr(CONNECTION, "close", None)):
+                return CONNECTION
+        raise RuntimeError("当前 pymycobot 未提供可关闭并恢复的串口接口，未启动抓取")
 
     def move(self, angles: List[float]) -> None:
         if not self._work_enabled:
@@ -102,41 +117,34 @@ class Arm:
     def set_gripper(self, opening: bool) -> None:
         """夹爪开合：opening=True 张开，False 夹紧。
 
-        速度取 50（0~100）；卸力状态下舵机没力，先重新上电再动作。
+        官方接口 set_gripper_value 取值 0~100：100 全开，0 全闭。
+        卸力状态下舵机没力，先重新上电再动作。
         """
         if not self._work_enabled:
             raise RuntimeError("机械臂未处于工作状态，请先按 1")
         self._gripper_enabled = True
+        VALUE = GRIPPER_OPEN_VALUE if opening else GRIPPER_CLOSE_VALUE
         if self.dry_run:
-            self._dry_gripper_value = -73 if opening else 92
-            action = "set_gripper_value(255, 50)" if opening else "set_gripper_state(1, 50)"
-            print(f"[dry-run] {action}")
+            self._dry_gripper_value = VALUE
+            print(f"[dry-run] set_gripper_value({VALUE}, {GRIPPER_SPEED})")
             return
-        if opening:
-            self.mc.set_gripper_value(GRIPPER_OPEN_VALUE, 50)
-        else:
-            self.mc.set_gripper_state(1, 50)
+        self.mc.set_gripper_value(VALUE, GRIPPER_SPEED)
 
-    def set_gripper_angle(self, angle: float) -> None:
-        """按实测角度区间调整夹爪；-73° 张开，92° 夹紧。"""
+    def set_gripper_opening(self, opening: float) -> None:
+        """按张开度调整夹爪：0 全闭，100 全开。"""
         if not self._work_enabled:
             raise RuntimeError("机械臂未处于工作状态，请先按 1")
-        if not GRIPPER_OPEN_ANGLE <= angle <= GRIPPER_CLOSE_ANGLE:
+        if not GRIPPER_CLOSE_VALUE <= opening <= GRIPPER_OPEN_VALUE:
             raise ValueError(
-                f"夹爪角度必须在 {GRIPPER_OPEN_ANGLE}°~{GRIPPER_CLOSE_ANGLE}°"
+                f"夹爪张开度必须在 {GRIPPER_CLOSE_VALUE}~{GRIPPER_OPEN_VALUE}"
             )
-        ratio = (angle - GRIPPER_OPEN_ANGLE) / (
-            GRIPPER_CLOSE_ANGLE - GRIPPER_OPEN_ANGLE
-        )
-        value = round(GRIPPER_OPEN_VALUE + ratio * (
-            GRIPPER_CLOSE_VALUE - GRIPPER_OPEN_VALUE
-        ))
+        VALUE = round(opening)
         self._gripper_enabled = True
         if self.dry_run:
-            self._dry_gripper_value = round(angle)
-            print(f"[dry-run] set_gripper_value({value}, 50)")
+            self._dry_gripper_value = VALUE
+            print(f"[dry-run] set_gripper_value({VALUE}, {GRIPPER_SPEED})")
             return
-        self.mc.set_gripper_value(value, 50)
+        self.mc.set_gripper_value(VALUE, GRIPPER_SPEED)
 
     def _wait_angles(self, target: List[float], timeout: float = 20.0, tolerance: float = 3.0) -> bool:
         """轮询真实关节角，全部关节进入容差后才算到位。"""
@@ -298,9 +306,24 @@ class CameraStream:
         self._clients = 0
         self._condition = threading.Condition()
         self._thread: Optional[threading.Thread] = None
+        self._paused = False
+
+    def set_paused(self, paused: bool) -> None:
+        with self._condition:
+            self._paused = paused
+            THREAD = self._thread
+            if paused and self._capture is not None:
+                self._capture.terminate()
+            self._condition.notify_all()
+        if paused and THREAD is not None:
+            THREAD.join(timeout=4)
+            if THREAD.is_alive():
+                raise RuntimeError(f"{self.name}未能释放，未启动抓取")
 
     def acquire(self) -> None:
         with self._condition:
+            if self._paused:
+                raise RuntimeError("抓取脚本正在使用相机")
             self._clients += 1
             if self._thread is None or not self._thread.is_alive():
                 self._error = None
@@ -315,9 +338,11 @@ class CameraStream:
     def wait_frame(self, previous: Optional[bytes], timeout: float = 2.0) -> Optional[bytes]:
         with self._condition:
             self._condition.wait_for(
-                lambda: self._frame is not None and self._frame is not previous or self._error,
+                lambda: self._paused or (self._frame is not None and self._frame is not previous) or self._error,
                 timeout=timeout,
             )
+            if self._paused:
+                raise RuntimeError("抓取脚本正在使用相机")
             if self._error:
                 raise RuntimeError(self._error)
             return self._frame
@@ -344,11 +369,12 @@ class CameraStream:
                 bufsize=0,
                 preexec_fn=terminate_with_parent,
             )
-            self._capture = process
+            with self._condition:
+                self._capture = process
             buffer = bytearray()
             while True:
                 with self._condition:
-                    if self._clients == 0:
+                    if self._paused or self._clients == 0:
                         break
                 chunk = process.stdout.read(16384)
                 if not chunk:
@@ -378,8 +404,9 @@ class CameraStream:
                     process.wait(timeout=2)
                 except subprocess.TimeoutExpired:
                     process.kill()
-            self._capture = None
+                    process.wait()
             with self._condition:
+                self._capture = None
                 self._thread = None
                 self._frame = None
 
@@ -393,7 +420,11 @@ class CameraHandler(BaseHTTPRequestHandler):
         if camera is None:
             self.send_error(404, "camera not found")
             return
-        camera.acquire()
+        try:
+            camera.acquire()
+        except RuntimeError as exc:
+            self.send_error(503, str(exc))
+            return
         try:
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
@@ -456,7 +487,116 @@ def arm_state(arm: Arm) -> dict:
     }
 
 
-def handle_line(payload: str, arm: Arm, base: Base) -> dict:
+class GrabManager:
+    # ---------- 生命周期 ----------
+    def __init__(self, arm: Arm, base: Base, cameras: dict, output: Path, script: Path) -> None:
+        self._arm, self._base, self._cameras, self._output = arm, base, cameras, output
+        self._script = script
+        self._process = None
+        self._status = {"state": "idle"}
+        self._serial_released = False
+
+    def stop(self) -> None:
+        if self._process is None:
+            return
+        self._terminate()
+        self._finish("stopped")
+
+    # ---------- Get ----------
+    def get_status(self) -> dict:
+        if self._process is not None and self._process.poll() is not None:
+            CODE = self._process.returncode
+            self._terminate()
+            self._finish("finished" if CODE == 0 else "failed", exit_code=CODE)
+        return dict(self._status)
+
+    # ---------- 其他 ----------
+    def start_job(self, episodes: int = 0, strategy: Optional[str] = None, record: bool = True,
+                  strategies: Optional[List[str]] = None) -> dict:
+        if self.get_status()["state"] == "running":
+            raise RuntimeError("已有抓取任务在运行")
+        if not self._arm._work_enabled:
+            raise RuntimeError("请先进入工作状态")
+        if strategy is None and (type(episodes) is not int or not 1 <= episodes <= 10000):
+            raise ValueError("循环次数必须是 1～10000 的整数")
+        if strategy is not None and strategy not in ("aruco", "color", "dnn"):
+            raise ValueError("未知抓取模式")
+        if type(record) is not bool:
+            raise ValueError("录制开关必须是布尔值")
+        if strategies is not None and (
+            not isinstance(strategies, list) or not strategies
+            or any(item not in ("aruco", "color", "dnn") for item in strategies)
+        ):
+            raise ValueError("循环抓取至少需要一种有效策略：aruco、color、dnn")
+        OUTPUT = self._output / (time.strftime("%Y%m%d_%H%M%S") + "_" + uuid4().hex[:8]) if record else None
+        self._status = {"state": "running", "strategy": strategy, "episodes": episodes, "record": record, "output": str(OUTPUT) if OUTPUT else None}
+        if self._arm.dry_run:
+            self._status.update(state="finished", output=None, dry_run=True)
+            return self.get_status()
+        CMD = ["python2", "-u", str(self._script)]
+        if strategy and not record:
+            CMD += ["--grab-only", strategy]
+        else:
+            CMD += ["--episodes", str(1 if strategy else episodes)]
+            CMD += ["--out", str(OUTPUT)] if record else ["--no-record"]
+            if strategy:
+                CMD += ["--strategies", strategy, "--no-place"]
+            elif strategies is not None:
+                CMD += ["--strategies", ",".join(strategies)]
+        try:
+            if not self._script.is_file():
+                raise FileNotFoundError(f"找不到抓取脚本：{self._script}，请通过 --record-script 指定正确路径")
+            self._base.stop()
+            for CAMERA in self._cameras.values():
+                CAMERA.set_paused(True)
+            self._arm.close_serial()
+            self._serial_released = True
+            # Python 2 不能继承 Python 3 调试会话的标准库路径配置。
+            CHILD_ENV = os.environ.copy()
+            CHILD_ENV.pop("PYTHONHOME", None)
+            CHILD_ENV.pop("PYTHONPATH", None)
+            CHILD_ENV["ROBOT_GRAB_PARENT_PID"] = str(os.getpid())
+            self._process = subprocess.Popen(CMD, env=CHILD_ENV, start_new_session=True)
+        except Exception:
+            self._finish("failed")
+            raise
+        return self.get_status()
+
+    def _terminate(self) -> None:
+        PROCESS = self._process
+        try:
+            os.killpg(PROCESS.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            PROCESS.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            os.killpg(PROCESS.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        PROCESS.wait(timeout=2)
+
+    def _finish(self, state: str, **details) -> None:
+        self._process = None
+        self._status.update(state=state, **details)
+        try:
+            if self._serial_released:
+                self._arm.open_serial()
+                self._serial_released = False
+                if state != "finished":
+                    self._arm.stop()
+        except Exception as exc:
+            self._arm._work_enabled = False
+            self._status.update(state="failed", error=f"恢复机械臂连接失败: {exc}")
+            raise RuntimeError(self._status["error"]) from exc
+        finally:
+            for CAMERA in self._cameras.values():
+                CAMERA.set_paused(False)
+
+
+def handle_line(payload: str, arm: Arm, base: Base, grab: GrabManager) -> dict:
     """处理一行指令。
 
     兼容两种格式：
@@ -471,13 +611,33 @@ def handle_line(payload: str, arm: Arm, base: Base) -> dict:
         {"cmd": "base_stop"}                -> 底盘停车
     """
     data = json.loads(payload)
+    STATUS = grab.get_status()
+    RUNNING = STATUS["state"] == "running"
+    if RUNNING and (not isinstance(data, dict) or data.get("cmd") not in ("get_angles", "stop", "base_stop")):
+        raise RuntimeError("抓取任务正在运行，不能同时控制机器人")
     if isinstance(data, dict):
         cmd = data.get("cmd")
         if cmd == "get_angles":
-            return arm_state(arm)
+            if RUNNING:
+                return {"ok": True, "work_enabled": arm._work_enabled, "grab": STATUS}
+            return {**arm_state(arm), "grab": STATUS}
+        if cmd == "grab_record":
+            return {"ok": True, "grab": grab.start_job(
+                episodes=data.get("episodes"), record=data.get("record", True),
+                strategies=data.get("strategies"),
+            )}
+        if cmd == "grab_manual":
+            STRATEGY = data.get("strategy")
+            if STRATEGY not in ("aruco", "color", "dnn"):
+                raise ValueError("未知抓取模式")
+            return {"ok": True, "grab": grab.start_job(strategy=STRATEGY, record=data.get("record", False))}
         if cmd == "stop":
-            arm.stop()
-            return {"ok": True}
+            base.stop()
+            if RUNNING:
+                grab.stop()
+            else:
+                arm.stop()
+            return {"ok": True, "grab": grab.get_status()}
         if cmd == "work_pose":
             arm.go_to_work_pose()
             return arm_state(arm)
@@ -491,7 +651,7 @@ def handle_line(payload: str, arm: Arm, base: Base) -> dict:
             arm.set_gripper(False)
             return {"ok": True}
         if cmd == "gripper_angle":
-            arm.set_gripper_angle(float(data.get("angle")))
+            arm.set_gripper_opening(float(data.get("angle")))
             return {"ok": True}
         if cmd == "base":
             if not base.available and not base.dry_run:
@@ -509,7 +669,7 @@ def handle_line(payload: str, arm: Arm, base: Base) -> dict:
     return {"ok": True, "angles": angles}
 
 
-def serve(port: int, arm: Arm, base: Base) -> None:
+def serve(port: int, arm: Arm, base: Base, grab: GrabManager) -> None:
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     server.bind(("0.0.0.0", port))
@@ -520,9 +680,15 @@ def serve(port: int, arm: Arm, base: Base) -> None:
         conn, addr = server.accept()
         print(f"服务器已连接: {addr}")
         try:
+            conn.settimeout(0.5)
             buf = b""
             while True:
-                chunk = conn.recv(1024)
+                try:
+                    chunk = conn.recv(1024)
+                except socket.timeout:
+                    # 在控制线程回收抓取进程，不依赖网页轮询，也不与串口指令并发。
+                    grab.get_status()
+                    continue
                 if not chunk:
                     break
                 buf += chunk
@@ -532,7 +698,7 @@ def serve(port: int, arm: Arm, base: Base) -> None:
                     if not line.strip():
                         continue
                     try:
-                        reply = handle_line(line.decode("utf-8"), arm, base)
+                        reply = handle_line(line.decode("utf-8"), arm, base, grab)
                     except Exception as exc:  # 单条指令出错不应断开连接
                         print(f"指令无效: {exc}")
                         reply = {"ok": False, "error": str(exc)}
@@ -541,7 +707,12 @@ def serve(port: int, arm: Arm, base: Base) -> None:
             print(f"连接断开: {exc}")
         finally:
             base.stop()  # 控制端断开时必须停车，避免小车失控乱跑
-            conn.close()
+            try:
+                grab.stop()
+            except Exception as exc:
+                print(f"断线后停止抓取失败: {exc}")
+            finally:
+                conn.close()
             print("等待下一次连接...")
 
 
@@ -569,6 +740,9 @@ def main() -> None:
     parser.add_argument("--camera-height", type=int, default=480)
     parser.add_argument("--camera-fps", type=int, default=12)
     parser.add_argument("--no-cameras", action="store_true", help="不启动摄像头服务")
+    parser.add_argument("--record-output", type=Path, default=Path.home() / "work" / "newproj" / "real_grasp_records")
+    parser.add_argument("--record-script", type=Path, default=Path(__file__).with_name("record_grab.py"),
+                        help="抓取及录制脚本路径")
     args = parser.parse_args()
 
     arm = Arm(args.dry_run, args.speed)
@@ -579,15 +753,33 @@ def main() -> None:
             args.camera_port, args.wrist_camera, args.front_camera,
             args.camera_width, args.camera_height, args.camera_fps,
         )
+    grab = GrabManager(
+        arm, base, CameraHandler.cameras if camera_server else {},
+        args.record_output.resolve(), args.record_script.resolve(),
+    )
+    def handle_shutdown(signum: int, _frame: object) -> None:
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, handle_shutdown)
     try:
-        serve(args.port, arm, base)
+        serve(args.port, arm, base, grab)
     except KeyboardInterrupt:
         print("\n执行端已退出")
     finally:
-        base.stop()
-        if camera_server is not None:
-            camera_server.shutdown()
-            camera_server.server_close()
+        try:
+            grab.stop()
+        finally:
+            base.stop()
+            if camera_server is not None:
+                try:
+                    for CAMERA in CameraHandler.cameras.values():
+                        try:
+                            CAMERA.set_paused(True)
+                        except RuntimeError as exc:
+                            print(f"退出时释放相机失败: {exc}")
+                finally:
+                    camera_server.shutdown()
+                    camera_server.server_close()
 
 
 if __name__ == "__main__":
