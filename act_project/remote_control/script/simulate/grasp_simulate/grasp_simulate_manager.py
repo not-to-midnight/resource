@@ -22,6 +22,11 @@ from simulate.config import (
     AUTO_COLLECT,
     AUTO_COLLECT_COUNT,
     HEIGHT,
+    HOVER_PERTURB_ENABLE,
+    HOVER_PERTURB_SETTLE_S,
+    HOVER_PERTURB_XY_M,
+    HOVER_PERTURB_YAW_DEG,
+    HOVER_PERTURB_Z_M,
     IK_APPROACH_OPEN_MM,
     IK_GRASP_LIFT_M,
     IK_GRASP_TCP_BELOW_M,
@@ -67,6 +72,12 @@ OCCLUDED_POLYGONS: list[list[tuple[float, float]]] = [
 
 SCAN_JITTER_DEG: float = 6.0  # 每个关节独立扰动，产生不同方位、俯仰和观察高度
 SCAN_SETTLE_S: float = 0.2  # 轨迹结束后多等一会儿，让仿真把相机位姿更新到位
+
+# 以方块为中心的扫描：方位取「方块方位 ± 小偏移」，构型只在小范围内扰动，
+# 保证每集起始观测姿态接近（差异不大），同一条示范不至于分布过散。
+CUBE_SCAN_OFFSETS_DEG: tuple[float, ...] = (-18.0, -9.0, 0.0, 9.0, 18.0)
+CUBE_SCAN_JITTER_DEG: float = 2.0  # 比整圈扫描小得多：只要扰动，不要跑到别的方位
+CUBE_SCAN_TILT: list[float] = [-42.0, -45.0, 10.0, 0.0, 0.0]
 GRASP_MIN_LIFT_M: float = 0.04  # 方块相对抓取前至少抬高 4cm
 GRASP_MAX_TCP_DISTANCE_M: float = 0.05  # 方块中心与 TCP 最大允许距离
 GRASP_VERIFY_SETTLE_S: float = 0.3  # 复查前等待，排除瞬时弹起
@@ -177,6 +188,48 @@ class GraspSimulateManager(BaseService):
             return {"ok": True, "found": False, "scanned": len(POSES)}
         finally:
             ARM.cancel_trajectory()  # 异常/提前返回时别留下还在转的轨迹
+
+    def scan_around_cube(
+        self,
+        stop_event: threading.Event,
+        check_visible: Callable[[], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """以方块方位为中心做小范围扫描，找到即返回。
+
+        与 scan_for_cube 的整圈固定构型不同，这里的候选位姿由方块当前方位算出，
+        只在「方块方位 ± 18°」与俯仰/腕部小扰动之间变化：
+        起点始终朝方块方向，每集的初始观测姿态差异很小。
+        """
+        ARM = self.arm
+        POSES = _cube_scan_order()
+        try:
+            for INDEX, POSE in enumerate(POSES):
+                if stop_event.is_set():
+                    return _cancelled(INDEX)
+
+                MOVED = ARM.move_to_joints(POSE)
+                if not MOVED.get("ok"):
+                    return {"ok": False, "found": False, "scanned": INDEX, "reason": MOVED.get("reason", "关节移动失败")}
+                if stop_event.wait(MOVED["duration_s"] + SCAN_SETTLE_S):
+                    ARM.cancel_trajectory()
+                    return _cancelled(INDEX)
+
+                VERDICT = check_visible()
+                if not VERDICT["visible"]:
+                    continue
+
+                return {
+                    "ok": True,
+                    "found": True,
+                    "index": INDEX,
+                    "qpos": [round(math.degrees(v), 1) for v in ARM.actor.get_arm_qpos()],
+                    "zone": VERDICT["zone"],
+                    "scanned": INDEX + 1,
+                    "mode": "around_cube",
+                }
+            return {"ok": True, "found": False, "scanned": len(POSES), "mode": "around_cube"}
+        finally:
+            ARM.cancel_trajectory()
     #endregion
 
     #region IK 抓取
@@ -222,6 +275,9 @@ class GraspSimulateManager(BaseService):
             # 录制起点固定在悬停位：方块相对相机的位姿每集一致，
             # ACT 只学「下降 → 夹紧 → 抬升」，转底座找方位交给 IK
             if record:
+                if HOVER_PERTURB_ENABLE and self._perturb_hover(stop_event, solution):
+                    result.update(ok=False, reason="已停止")
+                    return
                 MONITOR, RECORD_ID = self._start_record(RECORD_KIND_GRASP, result)
 
             Q_NOW = np.array(ARM_ACTOR.get_arm_qpos(), dtype=float)
@@ -449,12 +505,12 @@ class GraspSimulateManager(BaseService):
         count: int,
         record: bool,
     ) -> None:
-        """循环体：randomize_cube → 扫描 → 抓取；录制只发生在抓取阶段。"""
+        """循环体：randomize_cube → 以方块为中心扫描 → 抓取；录制只发生在抓取阶段。"""
         for _ in range(count):
             if stop_event.is_set():
                 return
             LogicSystem.getInstance().get(CubeSimulateManager).randomize_cube()
-            SCAN = self.scan_for_cube(stop_event, self.cube_in_wrist_view)
+            SCAN = self.scan_around_cube(stop_event, self.cube_in_wrist_view)
             if stop_event.is_set():
                 return
             if not SCAN.get("found"):
@@ -507,6 +563,31 @@ class GraspSimulateManager(BaseService):
         Q_NOW = np.array(ARM.actor.get_arm_qpos(), dtype=float)
         DURATION = ARM.start_trajectory(ARM.actor, Q_NOW, solution["q_hover"], release_on_finish=False)
         return stop_event.wait(DURATION + 0.2)
+
+    def _perturb_hover(self, stop_event: threading.Event, solution: dict[str, Any]) -> bool:
+        """开录前在悬停位附近加小范围随机扰动；返回 True 表示中途被停止。
+
+        位置 ±1.5cm、高度 ±1cm、绕世界 Z 的 yaw ±8°，仍稳稳压在方块上方，
+        但每集起始观测不同，避免模型只记住一条固定轨迹。
+        """
+        ARM = self.arm
+        ACTOR = ARM.actor
+        TARGET_POS = [
+            solution["hover_pos"][0] + random.uniform(-HOVER_PERTURB_XY_M, HOVER_PERTURB_XY_M),
+            solution["hover_pos"][1] + random.uniform(-HOVER_PERTURB_XY_M, HOVER_PERTURB_XY_M),
+            solution["hover_pos"][2] + random.uniform(-HOVER_PERTURB_Z_M, HOVER_PERTURB_Z_M),
+        ]
+        TARGET_ROT = _rz(math.radians(random.uniform(-HOVER_PERTURB_YAW_DEG, HOVER_PERTURB_YAW_DEG))) @ solution["grasp_rot"]
+        SOLVE = ARM.solve_along_line(ACTOR, solution["q_hover"], solution["hover_pos"], TARGET_POS, TARGET_ROT)
+        if not SOLVE.get("ok"):
+            print(f"[GraspSimulate] 悬停位扰动不可达，保持原悬停位: {SOLVE.get('reason')}")
+            return False
+
+        Q_NOW = np.array(ACTOR.get_arm_qpos(), dtype=float)
+        DURATION = ARM.start_trajectory(ACTOR, Q_NOW, SOLVE["_q_goal"].copy(), release_on_finish=False)
+        if stop_event.wait(DURATION + HOVER_PERTURB_SETTLE_S):
+            return True
+        return False
 
     def _start_record(
         self,
@@ -611,6 +692,26 @@ def _scan_order() -> list[list[float]]:
             ])
     POSES.append(list(OBSERVE_POSE))
     return POSES
+
+
+def _cube_scan_order() -> list[list[float]]:
+    """以方块方位为中心生成扫描序列：候选取「方块方位 ± 小偏移」，只做小扰动。"""
+    CUBE_STATE = LogicSystem.getInstance().get(CubeSimulateManager).get_cube_state()
+    CUBE_AZIMUTH = math.degrees(math.atan2(CUBE_STATE["pos"][1], CUBE_STATE["pos"][0]))
+    POSES: list[list[float]] = []
+    for OFFSET in CUBE_SCAN_OFFSETS_DEG:
+        BASE_POSE = [CUBE_AZIMUTH + OFFSET, *CUBE_SCAN_TILT]
+        POSES.append([
+            ANGLE + random.uniform(-CUBE_SCAN_JITTER_DEG, CUBE_SCAN_JITTER_DEG)
+            for ANGLE in BASE_POSE
+        ])
+    return POSES
+
+
+def _rz(angle_rad: float) -> np.ndarray:
+    """绕世界 Z 轴的旋转矩阵，用于给抓取姿态叠一个小的 yaw 扰动。"""
+    C, S = math.cos(angle_rad), math.sin(angle_rad)
+    return np.array([[C, -S, 0.0], [S, C, 0.0], [0.0, 0.0, 1.0]])
 
 
 def _point_in_frustum(

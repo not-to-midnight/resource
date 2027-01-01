@@ -62,6 +62,23 @@ LEROBOT_CUBE_POS_KEY = "privileged.cube_pos"
 LEROBOT_CUBE_ROT_KEY = "privileged.cube_rot"
 LEROBOT_RECORD_INDEX = "simulate_records.json"
 CACHE_MARKER_NAME = "_dataset_cache_signature.json"
+EPISODE_PREFIX = "episode_"  # 数据集没有记录索引时，用集数编号当记录 id
+
+
+def _resolve_dataset_dir(name: str) -> Optional[Path]:
+    """把下拉框里的目录名解析成数据盘下的 LeRobot 根目录；不存在或非法返回 None。
+
+    兼容两种布局：<目录>/lerobot/meta/info.json（本程序录制）与 <目录>/meta/info.json。
+    """
+    if not name or name in (".", "..") or "/" in name or "\\" in name:
+        return None
+    ENTRY = RECORDS_ROOT / name
+    if not ENTRY.is_dir():
+        return None
+    for CANDIDATE in (ENTRY / "lerobot", ENTRY):
+        if (CANDIDATE / "meta" / "info.json").is_file():
+            return CANDIDATE
+    return None
 
 
 class MonitorSimulateManager(BaseService):
@@ -125,6 +142,11 @@ class MonitorSimulateManager(BaseService):
     def _index_path(self) -> Path:
         """记录索引文件（只存元信息，帧数据在 parquet 里）。"""
         return self.lerobot_root / "meta" / LEROBOT_RECORD_INDEX
+
+    @property
+    def dataset_name(self) -> str:
+        """当前实例写入的数据集目录名（数据盘下的一级目录）。"""
+        return self._storage_dir.name
 
     def get_record(self, record_id: str, with_images: bool = True) -> dict[str, Any]:
         """返回回放/导出用的记录快照；帧按需从数据集还原。"""
@@ -347,6 +369,102 @@ class MonitorSimulateManager(BaseService):
             record_dict.get("result", {}),
         )
         return RECORD_ID
+
+    # ---- 跨数据集导入 ----
+    def list_datasets(self) -> list[dict[str, Any]]:
+        """列出数据盘下所有 LeRobot 数据集，供记录导入下拉框选择。"""
+        DATASETS: list[dict[str, Any]] = []
+        for ENTRY in sorted(RECORDS_ROOT.iterdir()):
+            if not ENTRY.is_dir():
+                continue
+            ROOT = _resolve_dataset_dir(ENTRY.name)
+            if ROOT is None:
+                continue
+            try:
+                INFO = json.loads((ROOT / "meta" / "info.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            DATASETS.append({
+                "name": ENTRY.name,
+                "episodes": int(INFO.get("total_episodes", 0)),
+                "records": len(self._read_dataset_index(ROOT)),
+                "current": ROOT == self.lerobot_root,
+            })
+        return DATASETS
+
+    def list_records_from(self, dataset: str) -> list[dict[str, Any]]:
+        """列出指定数据集目录里的记录（只读，不切换当前录制目录）。"""
+        ROOT = _resolve_dataset_dir(dataset)
+        if ROOT is None:
+            raise KeyError(dataset)
+        INDEX = self._read_dataset_index(ROOT)
+        if INDEX:
+            return [
+                {
+                    "id": RECORD_ID,
+                    "created_at": ENTRY.get("created_at"),
+                    "status": ENTRY.get("status"),
+                    "frame_count": ENTRY.get("frame_count", 0),
+                    "episode_index": ENTRY.get("episode_index"),
+                    "result": copy.deepcopy(ENTRY.get("result", {})),
+                    "dataset": dataset,
+                }
+                for RECORD_ID, ENTRY in INDEX.items()
+            ]
+        # 没有记录索引：按数据集集数补齐，episode_index 直接当记录 id
+        try:
+            INFO = json.loads((ROOT / "meta" / "info.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        return [
+            {
+                "id": f"{EPISODE_PREFIX}{INDEX:06d}",
+                "created_at": None,
+                "status": "dataset",
+                "frame_count": 0,
+                "episode_index": INDEX,
+                "result": {},
+                "dataset": dataset,
+            }
+            for INDEX in range(int(INFO.get("total_episodes", 0)))
+        ]
+
+    def import_from_dataset(self, dataset: str, record_id: str) -> str:
+        """把其他数据集目录里的一条记录复制进当前数据集，返回新记录 id。"""
+        ROOT = _resolve_dataset_dir(dataset)
+        if ROOT is None:
+            raise KeyError(f"数据集 {dataset} 不存在")
+        ENTRY = self._read_dataset_index(ROOT).get(record_id, {})
+        EPISODE_INDEX = ENTRY.get("episode_index")
+        if EPISODE_INDEX is None and record_id.startswith(EPISODE_PREFIX):
+            EPISODE_INDEX = int(record_id.removeprefix(EPISODE_PREFIX))
+        if EPISODE_INDEX is None:
+            raise ValueError(f"记录 {record_id} 没有对应的数据集 episode")
+
+        FRAMES = self._load_frames(int(EPISODE_INDEX), True, root=ROOT)
+        if not FRAMES:
+            raise ValueError(f"记录 {record_id} 没有帧数据")
+
+        METADATA = dict(ENTRY.get("metadata", {}))
+        METADATA["imported_from"] = f"{dataset}:{record_id}"
+        NEW_ID = self.start_record(METADATA)
+        for FRAME in FRAMES:
+            IMAGE = FRAME.pop("wrist_jpeg", b"")
+            self.record_frame(NEW_ID, FRAME, IMAGE)
+        self.finish_record(NEW_ID, ENTRY.get("status", "completed"), dict(ENTRY.get("result", {})))
+        return NEW_ID
+
+    @staticmethod
+    def _read_dataset_index(root: Path) -> dict[str, Any]:
+        """读数据集 meta 下的记录索引；没有或损坏都当作空。"""
+        PATH = root / "meta" / LEROBOT_RECORD_INDEX
+        if not PATH.is_file():
+            return {}
+        try:
+            DATA = json.loads(PATH.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return DATA if isinstance(DATA, dict) else {}
 
     def _persist_index(self) -> None:
         """把记录索引写进数据集 meta，帧数据本身只存在 parquet 里。"""
@@ -572,9 +690,15 @@ class MonitorSimulateManager(BaseService):
             return IMAGE.convert("RGB")
 
     # ---- 数据集读取 ----
-    def _load_frames(self, episode_index: Optional[int], with_images: bool) -> list[dict[str, Any]]:
+    def _load_frames(
+        self,
+        episode_index: Optional[int],
+        with_images: bool,
+        root: Optional[Path] = None,
+    ) -> list[dict[str, Any]]:
         """从数据集还原回放/导出所需的帧结构（弧度→角度，归一化→毫米）。"""
-        if episode_index is None or not self.lerobot_root.is_dir():
+        ROOT = root if root is not None else self.lerobot_root
+        if episode_index is None or not ROOT.is_dir():
             return []
         import pandas as pd
         from lerobot.datasets.lerobot_dataset import LeRobotDatasetMetadata
@@ -593,8 +717,8 @@ class MonitorSimulateManager(BaseService):
 
         with self._lerobot_lock:
             # 只读 meta 定位文件，不构造 LeRobotDataset，避免把全部 Parquet 载入 Arrow 缓存
-            META = LeRobotDatasetMetadata(repo_id=LEROBOT_REPO_ID, root=self.lerobot_root)
-            DATA_PATH = self.lerobot_root / META.get_data_file_path(episode_index)
+            META = LeRobotDatasetMetadata(repo_id=LEROBOT_REPO_ID, root=ROOT)
+            DATA_PATH = ROOT / META.get_data_file_path(episode_index)
             DATA = pd.read_parquet(DATA_PATH, columns=COLUMNS)
         ROWS = DATA[DATA["episode_index"] == episode_index].to_dict("records")
 
@@ -610,11 +734,11 @@ class MonitorSimulateManager(BaseService):
                 "cube_rot": [float(v) for v in np.asarray(ROW[LEROBOT_CUBE_ROT_KEY]).reshape(-1)],
             }
             if with_images:
-                FRAME["wrist_jpeg"] = self._image_bytes(ROW.get(LEROBOT_IMAGE_KEY))
+                FRAME["wrist_jpeg"] = self._image_bytes(ROW.get(LEROBOT_IMAGE_KEY), ROOT)
             FRAMES.append(FRAME)
         return FRAMES
 
-    def _image_bytes(self, image: Any) -> bytes:
+    def _image_bytes(self, image: Any, root: Optional[Path] = None) -> bytes:
         """数据集里的图像列转回原始字节（优先内嵌 bytes，其次按 path 读）。"""
         if not isinstance(image, dict):
             return b""
@@ -623,7 +747,7 @@ class MonitorSimulateManager(BaseService):
             return bytes(RAW)
         RELATIVE = image.get("path")
         if RELATIVE:
-            IMAGE_PATH = self.lerobot_root / str(RELATIVE)
+            IMAGE_PATH = (root if root is not None else self.lerobot_root) / str(RELATIVE)
             if IMAGE_PATH.is_file():
                 return IMAGE_PATH.read_bytes()
         return b""

@@ -36,6 +36,10 @@ class StreamHandler(BaseHTTPRequestHandler):
             self._stream("main")
         elif path.endswith("/records/list"):
             self._list_records()
+        elif path.endswith("/records/datasets"):
+            self._list_datasets()
+        elif path.endswith("/models"):
+            self._list_models()
         elif path.startswith("/records/") and path.endswith("/export"):
             record_id = path[len("/records/"):-len("/export")]
             self._export_record(record_id)
@@ -85,6 +89,8 @@ class StreamHandler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path.rstrip("/")
         if path.endswith("/records/import"):
             self._import_record()
+        elif path.endswith("/records/import_from"):
+            self._import_record_from()
         elif path.startswith("/records/") and path.endswith("/replay"):
             record_id = path[len("/records/"):-len("/replay")]
             self._replay_record(record_id)
@@ -224,13 +230,19 @@ class StreamHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _policy_grasp(self) -> None:
+        """ACT 抓取启动；model 取 config.POLICY_MODELS 的枚举名，checkpoint 可直接传路径覆盖。"""
         query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-        checkpoint = query.get("checkpoint", [None])[0]
+        model_key = query.get("model", [""])[0].strip()
+        checkpoint = query.get("checkpoint", [""])[0].strip() or config.POLICY_MODELS.get(model_key)
+        if not checkpoint:
+            self._send_json({"ok": False, "reason": f"未知模型：{model_key or '(未指定)'}"}, 400)
+            return
         record = query.get("record", ["0"])[0] != "0"
         result = LogicSystem.getInstance().get(GraspSimulateManager).grasp_with_policy(
             record=record,
             checkpoint=checkpoint,
         )
+        result["model"] = model_key or "custom"
         body = json.dumps(result, ensure_ascii=False).encode()
         self.send_response(200 if result.get("ok") else 400)
         self.send_header("Content-Type", "application/json")
@@ -411,14 +423,48 @@ class StreamHandler(BaseHTTPRequestHandler):
         pass  # 静默 HTTP 请求日志：拖滑块时 /set 洪水会拖慢调试控制台
 
     def _list_records(self) -> None:
-        body = json.dumps(
-            {"ok": True, "records": LogicSystem.getInstance().get(MonitorSimulateManager).list_records()}
-        ).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        """记录列表；?dataset=xxx 时读该数据集目录里的记录（只读，不切换录制目录）。"""
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        dataset = query.get("dataset", [""])[0].strip()
+        MONITOR = LogicSystem.getInstance().get(MonitorSimulateManager)
+        try:
+            records = MONITOR.list_records_from(dataset) if dataset else MONITOR.list_records()
+        except KeyError:
+            self._send_json({"ok": False, "reason": f"数据集 {dataset} 不存在"}, 404)
+            return
+        self._send_json({"ok": True, "records": records, "dataset": dataset or MONITOR.dataset_name})
+
+    def _list_datasets(self) -> None:
+        """数据盘下所有 LeRobot 数据集目录，供记录导入下拉框选择。"""
+        MONITOR = LogicSystem.getInstance().get(MonitorSimulateManager)
+        self._send_json({
+            "ok": True,
+            "datasets": MONITOR.list_datasets(),
+            "current": MONITOR.dataset_name,
+        })
+
+    def _list_models(self) -> None:
+        """ACT 模型枚举：key 是网页下拉框的选项值，available 表示 checkpoint 是否已就绪。"""
+        MODELS = [
+            {"key": KEY, "path": PATH, "available": Path(PATH).is_dir()}
+            for KEY, PATH in config.POLICY_MODELS.items()
+        ]
+        self._send_json({"ok": True, "models": MODELS, "default": config.POLICY_DEFAULT_MODEL})
+
+    def _import_record_from(self) -> None:
+        """把其他数据集目录里的一条记录导入当前数据集（?dataset=目录名&record=记录 id）。"""
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        dataset = query.get("dataset", [""])[0].strip()
+        record_id = query.get("record", [""])[0].strip()
+        if not dataset or not record_id:
+            self._send_json({"ok": False, "reason": "dataset 与 record 都不能为空"}, 400)
+            return
+        try:
+            NEW_ID = LogicSystem.getInstance().get(MonitorSimulateManager).import_from_dataset(dataset, record_id)
+        except (KeyError, ValueError) as e:
+            self._send_json({"ok": False, "reason": str(e)}, 400)
+            return
+        self._send_json({"ok": True, "record_id": NEW_ID})
 
     def _export_record(self, record_id: str) -> None:
         monitor = LogicSystem.getInstance().get(MonitorSimulateManager)

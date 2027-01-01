@@ -65,11 +65,33 @@ IK_PREGRASP_HOVER_M = 0.08  # 抓取前悬停在 cube 中心正上方的高度�
 IK_GRASP_TCP_BELOW_M = 0.010#
 IK_GRASP_LIFT_M = 0.08  # 抓取后沿世界 Z 抬升的高度（米）
 
+# 采集方案 A：开录前给悬停位加小范围随机扰动
+# 目的：每集起始观测略有差异（位置、朝向），又不至于离开方块上方太远，
+# 模型学的是「从方块上方微调 → 下降 → 夹紧 → 抬升」，而不是复读同一条固定轨迹。
+# 采集实例用 SIM_HOVER_PERTURB=0 可关闭，得到方案 B（起手位固定）的数据。
+HOVER_PERTURB_ENABLE = os.environ.get("SIM_HOVER_PERTURB", "1") != "0"
+HOVER_PERTURB_XY_M = 0.015  # 悬停位水平扰动幅度（±米）
+HOVER_PERTURB_Z_M = 0.010  # 悬停位高度扰动幅度（±米）
+HOVER_PERTURB_YAW_DEG = 8.0  # 悬停位绕工具轴朝向扰动（±度）
+HOVER_PERTURB_SETTLE_S = 0.2  # 扰动到位后停顿时间，让画面稳定再开录
+
 # ACT 策略推理：与训练数据保持同一套字段（7 维 state、腕部 RGB、任务描述）
-POLICY_CHECKPOINT = (
-    "/data/lab416/robotdata/train_output/act_v2"
-    "/checkpoints/030000/pretrained_model"
-)
+# 模型枚举：网页「ACT 抓取」下拉框的选项来源，key 即枚举名 → checkpoint 目录
+#   act_v1  ：最早一版（旧数据、旧起手姿态）
+#   act_v2  ：方案 B 前身，随机扫描起手（lerobot_merged）
+#   act_v2b ：悬停起手、无扰动（lerobot_v2_merged）
+#   act_v3a ：方案 A，悬停位加小范围随机扰动后开录
+#   act_v3b ：方案 B，沿用原来随机起手的数据重训
+_TRAIN_OUTPUT = "/data/lab416/robotdata/train_output"
+POLICY_MODELS: dict[str, str] = {
+    "act_v1": f"{_TRAIN_OUTPUT}/act_v1/checkpoints/030000/pretrained_model",
+    "act_v2": f"{_TRAIN_OUTPUT}/act_v2/checkpoints/030000/pretrained_model",
+    "act_v2b": f"{_TRAIN_OUTPUT}/act_v2b/checkpoints/020000/pretrained_model",
+    "act_v3a": f"{_TRAIN_OUTPUT}/act_v3a/checkpoints/020000/pretrained_model",
+    "act_v3b": f"{_TRAIN_OUTPUT}/act_v3b/checkpoints/020000/pretrained_model",
+}
+POLICY_DEFAULT_MODEL = "act_v2b"
+POLICY_CHECKPOINT = POLICY_MODELS[POLICY_DEFAULT_MODEL]
 POLICY_TASK = "grasp the cube"
 POLICY_ROBOT_TYPE = "mycobot_280_pi"
 POLICY_MAX_STEPS = 150  # 30fps 下约 5 秒；到上限仍未把方块抬起即判失败
