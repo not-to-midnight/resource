@@ -8,7 +8,7 @@
     .wrap { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
     img { border: 1px solid #444; max-width: 100%; }
     .panel { background: #1b1b1b; border: 1px solid #333; border-radius: 8px; padding: 16px; min-width: 240px; }
-    .panel.record-panel { width: 340px; min-width: 340px; }
+    .panel.record-panel { width: 420px; min-width: 420px; }
     .record-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
     .panel .record-header h3 { margin: 0; }
     .record-count { color: #b5cea8; font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -47,8 +47,9 @@
     .recorditem .result-failed { color: #ef7777; }
     .recorditem .result-lost { color: #999; }
     .recorditem .id { font-family: monospace; color: #9cdcfe; }
-    .recorditem .meta { color: #b5cea8; white-space: nowrap; }
+    .recorditem .meta { color: #b5cea8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 190px; }
     .recorditem button { margin-top: 0; padding: 3px 8px; font-size: 12px; }
+    .recorditem .actions { display: flex; gap: 4px; flex-wrap: nowrap; }
     .recorditem button.replay { background: #264d26; }
     .recorditem button.replay:hover { background: #3a6b3a; }
     .recorditem button.dl { background: #2d3a4d; }
@@ -491,7 +492,7 @@
               <div class="id">${rec.id}</div>
               <div class="meta">${ts} · ${rec.status} · ${rec.frame_count} 帧 · <span class="result-${resultClass}">${resultText}</span></div>
             </div>
-            <div>${actions}</div>
+            <div class="actions">${actions}</div>
           `;
           box.appendChild(row);
         }
