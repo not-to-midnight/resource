@@ -162,9 +162,14 @@ class BrainController(BaseService):
         return {"ok": True, "state": self.state_name}
 
     def skill_specs(self) -> list[dict[str, Any]]:
-        """给网页手动画技能列表用：名字、描述、参数说明。"""
+        """给网页手动画技能列表用：名字、描述、参数说明、可选枚举值。"""
         return [
-            {"name": spec.name, "description": spec.description, "parameters": dict(spec.parameters)}
+            {
+                "name": spec.name,
+                "description": spec.description,
+                "parameters": dict(spec.parameters),
+                "choices": dict(spec.choices),
+            }
             for spec in self._registry._skills.values()
         ]
 

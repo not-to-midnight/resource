@@ -98,13 +98,6 @@
         <button onclick="stopLoop()">停止循环</button>
         <div id="loopstat" class="muted"></div>
       </div>
-      <div class="panel">
-        <h3>ACT 抓取（策略推理）</h3>
-        <div class="ikrow"><label>模型</label><select id="policymodel"></select></div>
-        <div class="ikrow"><label><input id="precact" type="checkbox">录制 ACT 过程</label></div>
-        <button onclick="startPolicyGrasp()">开始 ACT 抓取</button>
-        <div id="policystat" class="muted"></div>
-      </div>
       <div class="panel brain-panel">
         <h3>大脑（自然语言指令）</h3>
         <input id="braingoal" type="text" placeholder="例如：找到方块并抓起来">
@@ -325,43 +318,6 @@
         }
         await new Promise(resolve => setTimeout(resolve, 100));
       }
-    }
-
-    async function loadModels() {
-      try {
-        const data = await (await fetch('/models')).json();
-        if (!data.ok) return;
-        const sel = document.getElementById('policymodel');
-        sel.innerHTML = '';
-        for (const m of data.models) {
-          const opt = document.createElement('option');
-          opt.value = m.key;
-          opt.textContent = m.available ? m.key : `${m.key}（未就绪）`;
-          opt.disabled = !m.available;
-          if (m.key === data.default) opt.selected = true;
-          sel.appendChild(opt);
-        }
-      } catch (e) {}
-    }
-
-    function startPolicyGrasp() {
-      const model = document.getElementById('policymodel').value;
-      const stat = document.getElementById('policystat');
-      const record = document.getElementById('precact').checked ? '1' : '0';
-      if (!model) { stat.textContent = '没有可用的模型'; return; }
-      stat.textContent = `ACT 抓取中（${model}）：悬停对准 → 策略逐帧推理...`;
-      fetch(`/policy/grasp?model=${encodeURIComponent(model)}&record=${record}`)
-        .then(r => r.json())
-        .then(d => {
-          if (!d.ok) { stat.textContent = '失败：' + (d.reason || ''); return; }
-          const text = d.grasp_success ? '成功' : '失败';
-          const lift = (d.cube_lift_m ?? 0).toFixed(3);
-          const dist = (d.tcp_distance_m ?? 0).toFixed(3);
-          stat.textContent = `ACT 抓取${text}：${d.model}，${d.steps || 0} 步，抬升 ${lift}m，TCP 距离 ${dist}m`;
-          trackArmState();
-          refreshRecords();
-        })
-        .catch(() => { stat.textContent = '请求出错'; });
     }
 
     function showCubeState(data) {
@@ -677,10 +633,17 @@
         box.innerHTML = '<div class="muted">无参数</div>';
         return;
       }
-      box.innerHTML = keys.map(k =>
-        `<div class="brain-param"><label>${escapeHtml(k)}</label>` +
-        `<input type="text" data-param="${escapeHtml(k)}" placeholder="${escapeHtml(spec.parameters[k])}"></div>`
-      ).join('');
+      // 注册表里给了枚举值的参数渲染成下拉框（如 ACT 模型），其余仍是文本框
+      box.innerHTML = keys.map(k => {
+        const options = (spec.choices && spec.choices[k]) || null;
+        if (options) {
+          const opts = options.map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('');
+          return `<div class="brain-param"><label>${escapeHtml(k)}</label>` +
+            `<select data-param="${escapeHtml(k)}">${opts}</select></div>`;
+        }
+        return `<div class="brain-param"><label>${escapeHtml(k)}</label>` +
+          `<input type="text" data-param="${escapeHtml(k)}" placeholder="${escapeHtml(spec.parameters[k])}"></div>`;
+      }).join('');
     }
 
     function parseParamValue(text) {
@@ -694,7 +657,7 @@
       const out = document.getElementById('brainskillsresult');
       if (!name) { out.textContent = '没有可执行的技能'; return; }
       const args = {};
-      document.querySelectorAll('#brainparams input[data-param]').forEach(el => {
+      document.querySelectorAll('#brainparams [data-param]').forEach(el => {
         const value = parseParamValue(el.value);
         if (value !== undefined) args[el.dataset.param] = value;
       });
@@ -715,7 +678,6 @@
     loadInitialConfig().catch(() => {
       document.getElementById('ikstat').textContent = '初始配置读取失败';
     });
-    loadModels();
     loadDatasets().then(refreshRecords);
   </script>
 </body>

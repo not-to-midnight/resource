@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from brain_controller.tool.arm_skill import move_arm, start_act_grasp, start_ik_simulate
 from brain_controller.tool.scan_skill import scan_for_cube
+from simulate.config import POLICY_MODELS
 
 if TYPE_CHECKING:
     from brain_controller.brain.brainActor import BrainActor
@@ -21,6 +22,7 @@ class SkillSpec:
         handler: Callable[..., dict[str, Any]],
         requires_idle_arm: bool = True,
         requires_wait: bool = True,
+        choices: Optional[dict[str, list[str]]] = None,
     ) -> None:
         self.name: str = name
         self.description: str = description
@@ -28,6 +30,8 @@ class SkillSpec:
         self.handler: Callable[..., dict[str, Any]] = handler
         self.requires_idle_arm: bool = requires_idle_arm
         self.requires_wait: bool = requires_wait  # False = 同步技能，调完即结束，不用等后台任务
+        # 有枚举值的参数：网页把这些参数渲染成下拉框，避免手输错名字
+        self.choices: dict[str, list[str]] = choices or {}
 
 
 class SkillRegistry:
@@ -46,11 +50,14 @@ class SkillRegistry:
         return self._skills.get(name)
 
     def describe_for_prompt(self) -> str:
-        """拼进 prompt 的技能清单。"""
+        """拼进 prompt 的技能清单；枚举参数直接列出可选值，省得模型瞎猜。"""
         LINES: list[str] = []
         for spec in self._skills.values():
-            params = ", ".join(f"{k}: {v}" for k, v in spec.parameters.items())
-            LINES.append(f"- {spec.name}({params}): {spec.description}")
+            PARAMS: list[str] = []
+            for key, desc in spec.parameters.items():
+                OPTIONS = spec.choices.get(key)
+                PARAMS.append(f"{key}: {desc}" + (f"（可选：{'|'.join(OPTIONS)}）" if OPTIONS else ""))
+            LINES.append(f"- {spec.name}({', '.join(PARAMS)}): {spec.description}")
         return "\n".join(LINES)
 
     def validate_args(self, spec: SkillSpec, args: dict[str, Any]) -> Optional[str]:
@@ -85,11 +92,12 @@ def build_default_registry(vision: BrainActor, stop_event: threading.Event) -> S
         name="start_act_grasp",
         description="先确认第一人称画面里有方块，再用训练好的 ACT 策略逐帧推理完成抓取（不走 IK 流水线）。",
         parameters={
-            "checkpoint": "ACT checkpoint 目录，可省略，默认用配置里的最新模型。",
+            "model": "ACT 模型名，从配置的模型枚举里选。可省略，默认用配置里的默认模型。",
             "record": "是否录制，布尔。可省略。",
         },
         handler=lambda **kw: start_act_grasp(stop_event=stop_event, **kw),
         requires_wait=False,
+        choices={"model": list(POLICY_MODELS)},
     ))
     REGISTRY.register(SkillSpec(
         name="scan_for_cube",

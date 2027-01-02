@@ -4,6 +4,7 @@ import threading
 from typing import TYPE_CHECKING, Any, Optional
 
 from function.LogicSystem import LogicSystem
+from simulate.config import POLICY_MODELS
 
 if TYPE_CHECKING:
     from simulate.arm_simulate.arm_manager import ArmSimulateManager
@@ -67,10 +68,14 @@ def start_ik_simulate(
 
 def start_act_grasp(
     stop_event: threading.Event,
+    model: Optional[str] = None,
     checkpoint: Optional[str] = None,
     record: bool = False,
 ) -> dict[str, Any]:
-    """用训练好的 ACT 策略闭环抓取；策略从腕部画面直接出动作。"""
+    """用训练好的 ACT 策略闭环抓取；model 是配置里的模型枚举名，策略从腕部画面直接出动作。"""
+    if model is not None and model not in POLICY_MODELS:
+        return {"ok": False, "reason": f"未知模型 {model}，可选：{', '.join(POLICY_MODELS)}"}
+    CHECKPOINT = POLICY_MODELS[model] if model else checkpoint
     GRASP = _grasp()
     # 训练数据的每个 episode 都从"腕部刚看见方块"的姿势开始，
     # 方块不在视野里就开跑，策略等于蒙眼，先拦掉。
@@ -80,7 +85,7 @@ def start_act_grasp(
     RESULT = GRASP.grasp_with_policy(
         stop_event=stop_event,
         record=record,
-        checkpoint=checkpoint,
+        checkpoint=CHECKPOINT,
     )
     if not RESULT.get("ok"):
         return {
