@@ -4,10 +4,11 @@ import threading
 from typing import TYPE_CHECKING, Any, Optional
 
 from function.LogicSystem import LogicSystem
-from simulate.config import POLICY_MODELS
+from simulate.config import IK_PREGRASP_HOVER_M, POLICY_MODELS
 
 if TYPE_CHECKING:
     from simulate.arm_simulate.arm_manager import ArmSimulateManager
+    from simulate.fixed_simulate.fixed_grasp_manager import FixedGraspSimulateManager
     from simulate.grasp_simulate.grasp_simulate_manager import GraspSimulateManager
 
 MOVE_STEP_M: float = 0.03  # 未指定距离时的默认步长
@@ -77,6 +78,15 @@ def start_act_grasp(
         return {"ok": False, "reason": f"未知模型 {model}，可选：{', '.join(POLICY_MODELS)}"}
     CHECKPOINT = POLICY_MODELS[model] if model else checkpoint
     GRASP = _grasp()
+
+    from simulate.config import POLICY_MODEL_HOVER_M
+
+    FIXED_MODEL = (model or "") in POLICY_MODEL_HOVER_M  # 固定位方案训练的模型
+    if FIXED_MODEL:
+        # 固定位方案：先回训练时的固定起手构型，方块应在固定点附近（配合页面上的固定机位按钮）
+        PREP = _fixed().goto_fixed(stop_event)
+        if not PREP.get("ok"):
+            return {"ok": False, "cancelled": PREP.get("reason") == "已停止", "reason": PREP.get("reason", "回到固定起手位失败")}
     # 训练数据的每个 episode 都从"腕部刚看见方块"的姿势开始，
     # 方块不在视野里就开跑，策略等于蒙眼，先拦掉。
     if not GRASP.cube_in_wrist_view()["visible"]:
@@ -86,6 +96,8 @@ def start_act_grasp(
         stop_event=stop_event,
         record=record,
         checkpoint=CHECKPOINT,
+        hover_m=POLICY_MODEL_HOVER_M.get(model or "", IK_PREGRASP_HOVER_M),
+        align_hover=not FIXED_MODEL,  # 固定位模型已在起手构型上，别再解一次悬停位
     )
     if not RESULT.get("ok"):
         return {
@@ -120,3 +132,9 @@ def _grasp() -> GraspSimulateManager:
     from simulate.grasp_simulate.grasp_simulate_manager import GraspSimulateManager
 
     return LogicSystem.getInstance().get(GraspSimulateManager)
+
+
+def _fixed() -> "FixedGraspSimulateManager":
+    from simulate.fixed_simulate.fixed_grasp_manager import FixedGraspSimulateManager
+
+    return LogicSystem.getInstance().get(FixedGraspSimulateManager)

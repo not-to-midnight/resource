@@ -104,6 +104,9 @@
         <button onclick="randomizeCube()">随机化 Cube 位姿</button>
         <button onclick="setIKTargetToCube()">IK 目标设为 Cube 位姿</button>
         <div id="cubestat" class="muted"></div>
+        <h3 style="margin-top:18px">固定机位（不扫描）</h3>
+        <button onclick="fixedPrepare()">随机小方块位置并移到固定机位</button>
+        <div id="fixedstat" class="muted">方块落在固定点 ±3cm 内，机械臂移到 15cm 悬停位，之后选 ACT 模型直接抓取。</div>
         <h3 style="margin-top:18px">循环抓取</h3>
         <div class="ikrow"><label>次数</label><input id="loopcount" type="number" min="1" step="1" value="5">次</div>
         <button onclick="startLoop()">开始循环抓取</button>
@@ -354,8 +357,21 @@
       document.getElementById('ikstat').textContent = message;
     }
 
-    function randomizeCube() {
-      fetch('/cube/random')
+    // 固定机位：方块随机落在固定点 ±3cm，机械臂移到 15cm 悬停位，之后可直接用 ACT 模型抓取
+    function fixedPrepare() {
+      const stat = document.getElementById('fixedstat');
+      stat.textContent = '正在随机方块并移动机械臂...';
+      fetch('/fixed/prepare')
+        .then(response => response.json())
+        .then(data => {
+          if (!data.ok) { stat.textContent = '准备失败：' + (data.reason || ''); return; }
+          const POS = data.cube.pos.map(v => v.toFixed(3)).join(', ');
+          stat.textContent = `已就绪：方块 (${POS})，yaw ${data.cube.yaw_deg}°，机械臂 ${data.angles_deg.join(' / ')}°`;
+        })
+        .catch(() => { stat.textContent = '准备请求出错'; });
+    }
+
+    function randomizeCube() {      fetch('/cube/random')
         .then(response => response.json())
         .then(data => {
           if (data.ok) {

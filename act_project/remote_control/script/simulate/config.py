@@ -75,6 +75,16 @@ HOVER_PERTURB_Z_M = 0.010  # 悬停位高度扰动幅度（±米）
 HOVER_PERTURB_YAW_DEG = 8.0  # 悬停位绕工具轴朝向扰动（±度）
 HOVER_PERTURB_SETTLE_S = 0.2  # 扰动到位后停顿时间，让画面稳定再开录
 
+# ---- 固定位采集系统（不扫描）----
+# 机械臂每集都从同一个悬停位（方块中心正上方 FIXED_HOVER_M）起手，
+# 方块只落在 FIXED_BASE_XY 附近 ±FIXED_CUBE_JITTER_M 的地面上，yaw 只随机 ±FIXED_CUBE_YAW_DEG。
+# SIM_PROGRAM=fixed 时由 FixedGraspSimulateManager 自动循环采集。
+SIM_PROGRAM = os.environ.get("SIM_PROGRAM", "grasp")  # grasp=原扫描采集；fixed=固定位采集
+FIXED_BASE_XY = [0.20, -0.15]  # 方块随机中心（世界坐标，米）
+FIXED_CUBE_JITTER_M = 0.03  # 方块相对中心的最大偏移（±米）
+FIXED_CUBE_YAW_DEG = 15.0  # 方块 yaw 随机范围（±度）
+FIXED_HOVER_M = 0.15  # 起始悬停高度：方块中心正上方 15cm
+
 # ACT 策略推理：与训练数据保持同一套字段（7 维 state、腕部 RGB、任务描述）
 # 模型枚举：网页「ACT 抓取」下拉框的选项来源，key 即枚举名 → checkpoint 目录
 #   act_v1  ：最早一版（旧数据、旧起手姿态）
@@ -82,6 +92,8 @@ HOVER_PERTURB_SETTLE_S = 0.2  # 扰动到位后停顿时间，让画面稳定再
 #   act_v2b ：悬停起手、无扰动（lerobot_v2_merged）
 #   act_v3a ：方案 A，悬停位加小范围随机扰动后开录
 #   act_v3b ：方案 B，沿用原来随机起手的数据重训
+#   act_c400 / act_c800 / act_c1200：固定位方案（方块只在固定点 ±3cm，起手悬停 15cm），
+#   同一批 1200 集数据按 400 / 800 / 1200 随机抽样训练三版，用于对比数据量影响
 _TRAIN_OUTPUT = "/data/lab416/robotdata/train_output"
 POLICY_MODELS: dict[str, str] = {
     "act_v1": f"{_TRAIN_OUTPUT}/act_v1/checkpoints/030000/pretrained_model",
@@ -89,6 +101,16 @@ POLICY_MODELS: dict[str, str] = {
     "act_v2b": f"{_TRAIN_OUTPUT}/act_v2b/checkpoints/020000/pretrained_model",
     "act_v3a": f"{_TRAIN_OUTPUT}/act_v3a/checkpoints/020000/pretrained_model",
     "act_v3b": f"{_TRAIN_OUTPUT}/act_v3b/checkpoints/020000/pretrained_model",
+    # 固定位方案：采 1200 集，按 400 / 800 / 1200 三个数据量各训一版
+    "act_c400": f"{_TRAIN_OUTPUT}/act_c400/checkpoints/020000/pretrained_model",
+    "act_c800": f"{_TRAIN_OUTPUT}/act_c800/checkpoints/020000/pretrained_model",
+    "act_c1200": f"{_TRAIN_OUTPUT}/act_c1200/checkpoints/020000/pretrained_model",
+}
+# 各模型训练时的起始悬停高度：固定位方案是 15cm，其余沿用 8cm
+POLICY_MODEL_HOVER_M: dict[str, float] = {
+    "act_c400": 0.15,
+    "act_c800": 0.15,
+    "act_c1200": 0.15,
 }
 POLICY_DEFAULT_MODEL = "act_v2b"
 POLICY_CHECKPOINT = POLICY_MODELS[POLICY_DEFAULT_MODEL]
@@ -112,7 +134,8 @@ RENDER_VIEWS = SIM_INSTANCE == 0  # 采集实例不渲染固定视角/第三人�
 LEROBOT_DIRNAME = (
     f"lerobot_{SIM_DATASET_TAG}" if SIM_INSTANCE == 0 else f"lerobot_{SIM_DATASET_TAG}_ws{SIM_INSTANCE}"
 )
-AUTO_COLLECT = SIM_INSTANCE > 0  # 采集实例启动即自动循环抓取并录制
+AUTO_COLLECT = SIM_INSTANCE > 0 and SIM_PROGRAM == "grasp"  # 采集实例启动即自动循环抓取并录制
+AUTO_COLLECT_FIXED = SIM_INSTANCE > 0 and SIM_PROGRAM == "fixed"  # 固定位方案的自动循环采集
 AUTO_COLLECT_COUNT = 100000  # 循环次数上限，实际由停止命令/进程退出结束
 
 # Hugging Face 数据集缓存：每个实例一份独立目录，多开时不会互相删对方的缓存

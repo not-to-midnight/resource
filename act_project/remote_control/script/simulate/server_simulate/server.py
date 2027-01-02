@@ -15,6 +15,7 @@ from simulate.arm_simulate.arm_actor import ArmActor
 from simulate.arm_simulate.arm_manager import ArmSimulateManager
 from simulate.arm_simulate.motion.ik import rpy_to_matrix
 from simulate.cube_simulate.cube_simulate_manager import CubeSimulateManager
+from simulate.fixed_simulate.fixed_grasp_manager import FixedGraspSimulateManager
 from simulate.grasp_simulate.grasp_simulate_manager import GraspSimulateManager
 from simulate.monitor_simulate.monitor_simulate_manager import MonitorSimulateManager
 
@@ -49,6 +50,10 @@ class StreamHandler(BaseHTTPRequestHandler):
         elif path.startswith("/records/") and path.endswith("/inspect"):
             record_id = path[len("/records/"):-len("/inspect")]
             self._inspect_record(record_id)
+        elif path.endswith("/fixed/prepare"):
+            self._fixed_prepare()
+        elif path.endswith("/fixed/state"):
+            self._fixed_state()
         elif path.endswith("/cube/random"):
             self._randomize_cube()
         elif path.endswith("/cube/state"):
@@ -191,6 +196,14 @@ class StreamHandler(BaseHTTPRequestHandler):
                 time.sleep(1.0 / config.FPS)
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def _fixed_state(self) -> None:
+        self._send_json(LogicSystem.getInstance().get(FixedGraspSimulateManager).get_state())
+
+    def _fixed_prepare(self) -> None:
+        """随机方块到固定点附近并把机械臂移到固定悬停位（页面按钮，同步执行）。"""
+        RESULT = LogicSystem.getInstance().get(FixedGraspSimulateManager).prepare()
+        self._send_json(RESULT, 200 if RESULT.get("ok") else 400)
 
     def _randomize_cube(self) -> None:
         state = LogicSystem.getInstance().get(CubeSimulateManager).randomize_cube()

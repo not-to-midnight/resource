@@ -348,8 +348,14 @@ class GraspSimulateManager(BaseService):
         record: bool = False,
         checkpoint: Optional[str] = None,
         max_steps: int = POLICY_MAX_STEPS,
+        hover_m: float = IK_PREGRASP_HOVER_M,
+        align_hover: bool = True,
     ) -> dict[str, Any]:
-        """ACT 闭环抓取：先对齐悬停位，再由策略逐帧接管下降、夹紧与抬升。"""
+        """ACT 闭环抓取：先对齐悬停位，再由策略逐帧接管下降、夹紧与抬升。
+
+        hover_m 需与该模型训练数据一致：扫描方案 8cm，固定位方案 15cm。
+        align_hover=False 表示机械臂已经停在训练起点（固定位方案），不要再解一次悬停位。
+        """
         from simulate.policy_simulate.policy_simulate_manager import PolicySimulateManager
 
         POLICY = LogicSystem.getInstance().get(PolicySimulateManager)
@@ -358,7 +364,9 @@ class GraspSimulateManager(BaseService):
 
         STOP = stop_event if stop_event is not None else threading.Event()
         RESULT: dict[str, Any] = {"ok": True, "mode": "policy", "checkpoint": POLICY.checkpoint}
-        SOLUTION = self._solve_hover(self.arm.actor)
+        if not align_hover:
+            return self._policy_grasp_task(STOP, RESULT, None, max_steps, record)
+        SOLUTION = self._solve_hover(self.arm.actor, hover_m=hover_m)
         if not SOLUTION["ok"]:
             RESULT.update(ok=False, reason=f"对齐悬停位失败：{SOLUTION['reason']}")
             return RESULT
@@ -368,11 +376,14 @@ class GraspSimulateManager(BaseService):
         self,
         stop_event: threading.Event,
         result: dict[str, Any],
-        solution: dict[str, Any],
+        solution: Optional[dict[str, Any]],
         max_steps: int,
         record: bool,
     ) -> dict[str, Any]:
-        """ACT 抓取线程体：每渲染一帧腕部画面推理一次，驱动机械臂直到方块被抬起。"""
+        """ACT 抓取线程体：每渲染一帧腕部画面推理一次，驱动机械臂直到方块被抬起。
+
+        solution 为 None 表示机械臂已停在训练起点（固定位方案），跳过对齐悬停位。
+        """
         from simulate.policy_simulate.policy_simulate_manager import PolicySimulateManager
 
         ARM = self.arm
@@ -387,7 +398,7 @@ class GraspSimulateManager(BaseService):
         MONITOR: Optional[MonitorSimulateManager] = None
         RECORD_ID: Optional[str] = None
         try:
-            if self._move_to_hover(stop_event, solution):
+            if solution is not None and self._move_to_hover(stop_event, solution):
                 result.update(ok=False, reason="已停止")
                 return result
             if record:
@@ -521,8 +532,11 @@ class GraspSimulateManager(BaseService):
     #endregion
 
     #region 抓取共用步骤
-    def _solve_hover(self, arm_actor: Any) -> dict[str, Any]:
-        """解抓取位与悬停位：先解抓取位，再由它向上连续解出悬停位，保证同一构型分支。"""
+    def _solve_hover(self, arm_actor: Any, hover_m: float = IK_PREGRASP_HOVER_M) -> dict[str, Any]:
+        """解抓取位与悬停位：先解抓取位，再由它向上连续解出悬停位，保证同一构型分支。
+
+        hover_m 是悬停高度：扫描方案 8cm；固定位方案训练数据用 15cm，推理时要对齐。
+        """
         ARM = self.arm
         CUBE_STATE = LogicSystem.getInstance().get(CubeSimulateManager).get_cube_state()
         POS = CUBE_STATE["pos"]  # cube 中心
@@ -536,7 +550,7 @@ class GraspSimulateManager(BaseService):
             ]
         ) @ np.diag([1.0, -1.0, -1.0])
         GRASP_POS = [POS[0], POS[1], POS[2] - IK_GRASP_TCP_BELOW_M]
-        HOVER_POS = [GRASP_POS[0], GRASP_POS[1], GRASP_POS[2] + IK_PREGRASP_HOVER_M]
+        HOVER_POS = [GRASP_POS[0], GRASP_POS[1], GRASP_POS[2] + hover_m]
         LIFT_POS = [GRASP_POS[0], GRASP_POS[1], GRASP_POS[2] + IK_GRASP_LIFT_M]
 
         SOLVE_GRASP = ARM.solve_to_pose(arm_actor, GRASP_POS, GRASP_ROT, gripper_mm=None)
