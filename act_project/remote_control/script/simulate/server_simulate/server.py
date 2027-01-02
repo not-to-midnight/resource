@@ -92,8 +92,6 @@ class StreamHandler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path.rstrip("/")
         if path.endswith("/records/import"):
             self._import_record()
-        elif path.endswith("/records/import_from"):
-            self._import_record_from()
         elif path.startswith("/records/") and path.endswith("/replay"):
             record_id = path[len("/records/"):-len("/replay")]
             self._replay_record(record_id)
@@ -453,21 +451,6 @@ class StreamHandler(BaseHTTPRequestHandler):
             for KEY, PATH in config.POLICY_MODELS.items()
         ]
         self._send_json({"ok": True, "models": MODELS, "default": config.POLICY_DEFAULT_MODEL})
-
-    def _import_record_from(self) -> None:
-        """把其他数据集目录里的一条记录导入当前数据集（?dataset=目录名&record=记录 id）。"""
-        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-        dataset = query.get("dataset", [""])[0].strip()
-        record_id = query.get("record", [""])[0].strip()
-        if not dataset or not record_id:
-            self._send_json({"ok": False, "reason": "dataset 与 record 都不能为空"}, 400)
-            return
-        try:
-            NEW_ID = LogicSystem.getInstance().get(MonitorSimulateManager).import_from_dataset(dataset, record_id)
-        except (KeyError, ValueError) as e:
-            self._send_json({"ok": False, "reason": str(e)}, 400)
-            return
-        self._send_json({"ok": True, "record_id": NEW_ID})
 
     def _record_path(self, record_id: str) -> None:
         """返回记录对应的数据集目录与 parquet 文件路径，供网页「定位」展示。"""

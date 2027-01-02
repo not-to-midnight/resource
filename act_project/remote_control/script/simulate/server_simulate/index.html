@@ -53,8 +53,6 @@
     .recorditem button.replay:hover { background: #3a6b3a; }
     .recorditem button.dl { background: #2d3a4d; }
     .recorditem button.dl:hover { background: #3a4f6b; }
-    .recorditem button.imp { background: #4d3a26; }
-    .recorditem button.imp:hover { background: #6b523a; }
     .recorditem button.where { background: #3a3a3a; }
     .recorditem button.where:hover { background: #4d4d4d; }
     #recordpath { margin: 6px 0; }
@@ -471,16 +469,11 @@
           const resultText = invalid ? '无效' : (lostWrite ? '未落盘' : (success ? '成功' : '失败'));
           row.className = `recorditem ${resultClass}`;
           const ts = rec.created_at ? new Date(rec.created_at * 1000).toLocaleString() : '—';
-          // 其他数据集的记录也能直接复现/定位/导出；「导入」只用于把它复制进本实例数据集
-          const actions = lostWrite ? '' : (foreign
-            ? `<button class="replay" onclick="replayRecord('${rec.id}','${dataset}')">复现</button>
-              <button class="where" onclick="locateRecord('${rec.id}','${dataset}')">定位</button>
-              <button class="dl" onclick="downloadRecord('${rec.id}','${dataset}')">导出</button>
-              <button class="imp" onclick="importFromDataset('${dataset}','${rec.id}')">导入</button>`
-            : `
-              <button class="replay" onclick="replayRecord('${rec.id}')">复现</button>
-              <button class="where" onclick="locateRecord('${rec.id}')">定位</button>
-              <button class="dl" onclick="downloadRecord('${rec.id}')">导出</button>`);
+          // 记录一律可直接复现/定位/导出，跨数据集也能用，不需要先复制过来
+          const actions = lostWrite ? '' : `
+              <button class="replay" onclick="replayRecord('${rec.id}'${foreign ? `,'${dataset}'` : ''})">复现</button>
+              <button class="where" onclick="locateRecord('${rec.id}'${foreign ? `,'${dataset}'` : ''})">定位</button>
+              <button class="dl" onclick="downloadRecord('${rec.id}'${foreign ? `,'${dataset}'` : ''})">导出</button>`;
           row.innerHTML = `
             <div>
               <div class="id">${rec.id}</div>
@@ -494,25 +487,6 @@
         count.textContent = '记录总数：—';
         box.innerHTML = '<div class="muted">请求出错</div>';
       }
-    }
-
-    async function importFromDataset(dataset, recordId) {
-      const count = document.getElementById('recordcount');
-      try {
-        const resp = await fetch(
-          `/records/import_from?dataset=${encodeURIComponent(dataset)}&record=${encodeURIComponent(recordId)}`,
-          {method: 'POST'},
-        );
-        const data = await resp.json();
-        if (data.ok) {
-          await loadDatasets();
-          document.getElementById('datasetpick').value = currentDataset;
-          count.textContent = `已导入：${data.record_id}`;
-          refreshRecords();
-        } else {
-          count.textContent = '导入失败：' + (data.reason || '');
-        }
-      } catch (e) { count.textContent = '导入请求出错'; }
     }
 
     async function importPicked() {

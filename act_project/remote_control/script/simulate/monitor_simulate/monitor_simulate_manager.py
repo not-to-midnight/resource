@@ -455,31 +455,6 @@ class MonitorSimulateManager(BaseService):
             for INDEX in range(int(INFO.get("total_episodes", 0)))
         ]
 
-    def import_from_dataset(self, dataset: str, record_id: str) -> str:
-        """把其他数据集目录里的一条记录复制进当前数据集，返回新记录 id。"""
-        ROOT = _resolve_dataset_dir(dataset)
-        if ROOT is None:
-            raise KeyError(f"数据集 {dataset} 不存在")
-        ENTRY = self._read_dataset_index(ROOT).get(record_id, {})
-        EPISODE_INDEX = ENTRY.get("episode_index")
-        if EPISODE_INDEX is None and record_id.startswith(EPISODE_PREFIX):
-            EPISODE_INDEX = int(record_id.removeprefix(EPISODE_PREFIX))
-        if EPISODE_INDEX is None:
-            raise ValueError(f"记录 {record_id} 没有对应的数据集 episode")
-
-        FRAMES = self._load_frames(int(EPISODE_INDEX), True, root=ROOT)
-        if not FRAMES:
-            raise ValueError(f"记录 {record_id} 没有帧数据")
-
-        METADATA = dict(ENTRY.get("metadata", {}))
-        METADATA["imported_from"] = f"{dataset}:{record_id}"
-        NEW_ID = self.start_record(METADATA)
-        for FRAME in FRAMES:
-            IMAGE = FRAME.pop("wrist_jpeg", b"")
-            self.record_frame(NEW_ID, FRAME, IMAGE)
-        self.finish_record(NEW_ID, ENTRY.get("status", "completed"), dict(ENTRY.get("result", {})))
-        return NEW_ID
-
     @staticmethod
     def _read_dataset_index(root: Path) -> dict[str, Any]:
         """读数据集 meta 下的记录索引；没有或损坏都当作空。"""
