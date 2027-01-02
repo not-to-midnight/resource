@@ -223,7 +223,7 @@ class MonitorSimulateManager(BaseService):
                 else self.get_record(record_id, with_images=False)
             )
         except (KeyError, ValueError) as e:
-            return {"ok": False, "reason": str(e) or f"记录 {record_id} 不存在"}
+            return {"ok": False, "reason": str(e.args[0]) if e.args else f"记录 {record_id} 不存在"}
         FRAMES = RECORD.get("frames") or []
         if not FRAMES:
             return {"ok": False, "reason": "记录没有帧数据"}
@@ -716,6 +716,32 @@ class MonitorSimulateManager(BaseService):
             return IMAGE.convert("RGB")
 
     # ---- 数据集读取 ----
+    def record_path(self, record_id: str, dataset: Optional[str] = None) -> dict[str, Any]:
+        """返回一条记录在磁盘上的位置：数据集目录、parquet 文件、episode 编号，供网页「定位」展示。"""
+        from lerobot.datasets.lerobot_dataset import LeRobotDatasetMetadata
+
+        ROOT = self.lerobot_root if dataset is None else _resolve_dataset_dir(dataset)
+        if ROOT is None:
+            raise KeyError(f"数据集 {dataset} 不存在")
+        ENTRY = self._read_dataset_index(ROOT).get(record_id)
+        if ENTRY is None and not record_id.startswith(EPISODE_PREFIX):
+            raise KeyError(f"记录 {record_id} 不存在")
+        EPISODE_INDEX = (ENTRY or {}).get("episode_index")
+        if EPISODE_INDEX is None and record_id.startswith(EPISODE_PREFIX):
+            EPISODE_INDEX = int(record_id.removeprefix(EPISODE_PREFIX))
+        if EPISODE_INDEX is None:
+            raise ValueError(f"记录 {record_id} 没有对应的数据集 episode")
+
+        with self._lerobot_lock:
+            META = LeRobotDatasetMetadata(repo_id=LEROBOT_REPO_ID, root=ROOT)
+            DATA_PATH = ROOT / META.get_data_file_path(int(EPISODE_INDEX))
+        return {
+            "dataset": ROOT.name,
+            "dataset_root": str(ROOT),
+            "episode_index": int(EPISODE_INDEX),
+            "data_file": str(DATA_PATH),
+        }
+
     def _load_frames(
         self,
         episode_index: Optional[int],

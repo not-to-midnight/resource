@@ -55,6 +55,10 @@
     .recorditem button.dl:hover { background: #3a4f6b; }
     .recorditem button.imp { background: #4d3a26; }
     .recorditem button.imp:hover { background: #6b523a; }
+    .recorditem button.where { background: #3a3a3a; }
+    .recorditem button.where:hover { background: #4d4d4d; }
+    #recordpath { margin: 6px 0; }
+    #recordpath .path { display: inline-block; cursor: copy; color: #9cdcfe; word-break: break-all; font-family: monospace; }
     .panel select { width: 100%; box-sizing: border-box; background: #262626; color: #eee; border: 1px solid #444; border-radius: 4px; padding: 5px; }
   </style>
 </head>
@@ -124,6 +128,7 @@
         <input id="fileinput" type="file" accept=".json">
         <button onclick="importPicked()">导入记录</button>
         <button onclick="refreshRecords()">刷新列表</button>
+        <div id="recordpath" class="muted"></div>
         <div id="recordlist" class="recordlist"></div>
       </div>
     </div>
@@ -442,6 +447,7 @@
       const count = document.getElementById('recordcount');
       const dataset = document.getElementById('datasetpick').value || '';
       const foreign = !!dataset && dataset !== currentDataset;
+      document.getElementById('recordpath').textContent = '';
       try {
         const url = foreign ? `/records/list?dataset=${encodeURIComponent(dataset)}` : '/records/list';
         const resp = await fetch(url);
@@ -465,13 +471,15 @@
           const resultText = invalid ? '无效' : (lostWrite ? '未落盘' : (success ? '成功' : '失败'));
           row.className = `recorditem ${resultClass}`;
           const ts = rec.created_at ? new Date(rec.created_at * 1000).toLocaleString() : '—';
-          // 其他数据集的记录也能直接复现/导出；「导入」只用于把它复制进本实例数据集
+          // 其他数据集的记录也能直接复现/定位/导出；「导入」只用于把它复制进本实例数据集
           const actions = lostWrite ? '' : (foreign
             ? `<button class="replay" onclick="replayRecord('${rec.id}','${dataset}')">复现</button>
+              <button class="where" onclick="locateRecord('${rec.id}','${dataset}')">定位</button>
               <button class="dl" onclick="downloadRecord('${rec.id}','${dataset}')">导出</button>
               <button class="imp" onclick="importFromDataset('${dataset}','${rec.id}')">导入</button>`
             : `
               <button class="replay" onclick="replayRecord('${rec.id}')">复现</button>
+              <button class="where" onclick="locateRecord('${rec.id}')">定位</button>
               <button class="dl" onclick="downloadRecord('${rec.id}')">导出</button>`);
           row.innerHTML = `
             <div>
@@ -548,6 +556,22 @@
     function downloadRecord(recordId, dataset) {
       const query = dataset ? `?dataset=${encodeURIComponent(dataset)}` : '';
       window.open(`/records/${encodeURIComponent(recordId)}/export${query}`, '_blank');
+    }
+
+    // 定位：显示这条记录落在哪个数据集目录、哪个 parquet 文件，点一下就能复制
+    async function locateRecord(recordId, dataset) {
+      const box = document.getElementById('recordpath');
+      const query = dataset ? `?dataset=${encodeURIComponent(dataset)}` : '';
+      box.textContent = '定位中...';
+      try {
+        const data = await (await fetch(`/records/${encodeURIComponent(recordId)}/path${query}`)).json();
+        if (!data.ok) { box.textContent = '定位失败：' + (data.reason || ''); return; }
+        const text = `${data.dataset_root}（episode ${data.episode_index}）→ ${data.data_file}`;
+        box.innerHTML = `<span class="path" title="点击复制">${escapeHtml(text)}</span>`;
+        box.querySelector('.path').onclick = () => navigator.clipboard?.writeText(text);
+      } catch (e) {
+        box.textContent = '定位请求出错';
+      }
     }
 
     // ---- 大脑：自然语言指令 ----

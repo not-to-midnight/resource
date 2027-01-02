@@ -43,6 +43,9 @@ class StreamHandler(BaseHTTPRequestHandler):
         elif path.startswith("/records/") and path.endswith("/export"):
             record_id = path[len("/records/"):-len("/export")]
             self._export_record(record_id)
+        elif path.startswith("/records/") and path.endswith("/path"):
+            record_id = path[len("/records/"):-len("/path")]
+            self._record_path(record_id)
         elif path.endswith("/cube/random"):
             self._randomize_cube()
         elif path.endswith("/cube/state"):
@@ -465,6 +468,18 @@ class StreamHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "reason": str(e)}, 400)
             return
         self._send_json({"ok": True, "record_id": NEW_ID})
+
+    def _record_path(self, record_id: str) -> None:
+        """返回记录对应的数据集目录与 parquet 文件路径，供网页「定位」展示。"""
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        dataset = query.get("dataset", [""])[0].strip() or None
+        try:
+            info = LogicSystem.getInstance().get(MonitorSimulateManager).record_path(record_id, dataset=dataset)
+        except (KeyError, ValueError) as e:
+            reason = str(e.args[0]) if e.args else str(e)  # KeyError 的 str 会带引号，取原始消息
+            self._send_json({"ok": False, "reason": reason}, 404)
+            return
+        self._send_json({"ok": True, **info})
 
     def _export_record(self, record_id: str) -> None:
         query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
