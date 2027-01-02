@@ -509,10 +509,12 @@
           const resultText = invalid ? '无效' : (lostWrite ? '未落盘' : (success ? '成功' : '失败'));
           row.className = `recorditem ${resultClass}`;
           const ts = rec.created_at ? new Date(rec.created_at * 1000).toLocaleString() : '—';
-          // 其他数据集只能先导入到本实例数据集，之后才能复现/导出
-          const actions = foreign
-            ? `<button class="imp" onclick="importFromDataset('${dataset}','${rec.id}')">导入</button>`
-            : (lostWrite ? '' : `
+          // 其他数据集的记录也能直接复现/导出；「导入」只用于把它复制进本实例数据集
+          const actions = lostWrite ? '' : (foreign
+            ? `<button class="replay" onclick="replayRecord('${rec.id}','${dataset}')">复现</button>
+              <button class="dl" onclick="downloadRecord('${rec.id}','${dataset}')">导出</button>
+              <button class="imp" onclick="importFromDataset('${dataset}','${rec.id}')">导入</button>`
+            : `
               <button class="replay" onclick="replayRecord('${rec.id}')">复现</button>
               <button class="dl" onclick="downloadRecord('${rec.id}')">导出</button>`);
           row.innerHTML = `
@@ -571,8 +573,9 @@
       } catch (e) { alert('导入出错：' + e.message); }
     }
 
-    function replayRecord(recordId) {
-      fetch(`/records/${encodeURIComponent(recordId)}/replay`, {method: 'POST'})
+    function replayRecord(recordId, dataset) {
+      const query = dataset ? `?dataset=${encodeURIComponent(dataset)}` : '';
+      fetch(`/records/${encodeURIComponent(recordId)}/replay${query}`, {method: 'POST'})
         .then(r => r.json())
         .then(d => {
           const stat = document.getElementById('ikstat');
@@ -586,8 +589,9 @@
         .catch(e => { document.getElementById('ikstat').textContent = '复现请求出错'; });
     }
 
-    function downloadRecord(recordId) {
-      window.open(`/records/${encodeURIComponent(recordId)}/export`, '_blank');
+    function downloadRecord(recordId, dataset) {
+      const query = dataset ? `?dataset=${encodeURIComponent(dataset)}` : '';
+      window.open(`/records/${encodeURIComponent(recordId)}/export${query}`, '_blank');
     }
 
     // ---- 大脑：自然语言指令 ----

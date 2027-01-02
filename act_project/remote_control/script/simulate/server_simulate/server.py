@@ -467,9 +467,11 @@ class StreamHandler(BaseHTTPRequestHandler):
         self._send_json({"ok": True, "record_id": NEW_ID})
 
     def _export_record(self, record_id: str) -> None:
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        dataset = query.get("dataset", [""])[0].strip() or None
         monitor = LogicSystem.getInstance().get(MonitorSimulateManager)
         try:
-            payload = monitor.export_record(record_id)
+            payload = monitor.export_record(record_id, dataset=dataset)
         except KeyError:
             body = json.dumps({"ok": False, "reason": f"记录 {record_id} 不存在"}).encode()
             self.send_response(404)
@@ -506,7 +508,9 @@ class StreamHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _replay_record(self, record_id: str) -> None:
-        result = LogicSystem.getInstance().get(MonitorSimulateManager).replay_record(record_id)
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        dataset = query.get("dataset", [""])[0].strip() or None
+        result = LogicSystem.getInstance().get(MonitorSimulateManager).replay_record(record_id, dataset=dataset)
         body = json.dumps({"ok": result.get("ok", False), **result}).encode()
         self.send_response(200 if result.get("ok") else 400)
         self.send_header("Content-Type", "application/json")

@@ -176,9 +176,31 @@ class MonitorSimulateManager(BaseService):
                 for record_id, record in self._records.items()
             ]
 
-    def export_record(self, record_id: str) -> dict[str, Any]:
-        """返回可直接 JSON 序列化的导出快照（图像已 base64）。"""
-        RECORD = self.get_record(record_id, with_images=True)
+    def get_record_from(self, dataset: str, record_id: str, with_images: bool = True) -> dict[str, Any]:
+        """返回其他数据集目录里的记录快照（只读），帧从该数据集还原，不写入当前数据集。"""
+        ROOT = _resolve_dataset_dir(dataset)
+        if ROOT is None:
+            raise KeyError(f"数据集 {dataset} 不存在")
+        ENTRY = self._read_dataset_index(ROOT).get(record_id)
+        if ENTRY is None:
+            # 没有记录索引的数据集：文件名叫 episode_000123 时直接按集数取
+            if not record_id.startswith(EPISODE_PREFIX):
+                raise KeyError(record_id)
+            ENTRY = {"episode_index": int(record_id.removeprefix(EPISODE_PREFIX)), "status": "dataset"}
+        EPISODE_INDEX = ENTRY.get("episode_index")
+        if EPISODE_INDEX is None:
+            raise ValueError(f"记录 {record_id} 没有对应的数据集 episode")
+        RECORD = copy.deepcopy(ENTRY)
+        RECORD["id"] = record_id
+        RECORD["dataset"] = dataset
+        RECORD["frames"] = self._load_frames(int(EPISODE_INDEX), with_images, root=ROOT)
+        return RECORD
+
+    def export_record(self, record_id: str, dataset: Optional[str] = None) -> dict[str, Any]:
+        """返回可直接 JSON 序列化的导出快照（图像已 base64）；给 dataset 时导出该数据集的记录。"""
+        RECORD = self.get_record_from(dataset, record_id, with_images=True) if dataset else self.get_record(
+            record_id, with_images=True
+        )
         for FRAME in RECORD["frames"]:
             IMAGE = FRAME.get("wrist_jpeg", b"")
             if isinstance(IMAGE, bytes):
@@ -187,17 +209,21 @@ class MonitorSimulateManager(BaseService):
 
     # ---------- 其他 ----------
     # ---- 回放 ----
-    def replay_record(self, record_id: str) -> dict[str, Any]:
-        """按记录帧回放机械臂与方块状态。"""
+    def replay_record(self, record_id: str, dataset: Optional[str] = None) -> dict[str, Any]:
+        """按记录帧回放机械臂与方块状态；给 dataset 时直接回放该数据集的记录，无需先导入。"""
         from simulate.arm_simulate.arm_manager import ArmSimulateManager
 
         TASK_SYSTEM = TaskSystem.getInstance()
         if TASK_SYSTEM.is_running(TASK_REPLAY):
             return {"ok": False, "reason": "已有记录正在回放"}
         try:
-            RECORD = self.get_record(record_id, with_images=False)
-        except KeyError:
-            return {"ok": False, "reason": f"记录 {record_id} 不存在"}
+            RECORD = (
+                self.get_record_from(dataset, record_id, with_images=False)
+                if dataset
+                else self.get_record(record_id, with_images=False)
+            )
+        except (KeyError, ValueError) as e:
+            return {"ok": False, "reason": str(e) or f"记录 {record_id} 不存在"}
         FRAMES = RECORD.get("frames") or []
         if not FRAMES:
             return {"ok": False, "reason": "记录没有帧数据"}
