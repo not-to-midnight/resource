@@ -102,6 +102,22 @@
         },
 
         {
+            // 数据检查：生成逐帧对照页面（腕部画面 + 关节/动作数值），输出到 /home/lab416/resource/dataset_inspect
+            // 想换数据集/集数改下面的 args 即可
+            "name": "检查数据集（逐帧对照）",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/act_project/remote_control/script/tools/inspect_episode.py",
+            "python": "/home/lab416/anaconda3/envs/act_env/bin/python",
+            "cwd": "${workspaceFolder}/act_project/remote_control/script",
+            "console": "integratedTerminal",
+            "args": ["--dataset", "lerobot_v3a_merged", "--episode", "0"],
+            "env": {
+                "HF_HOME": "/data/lab416/robotdata/huggingcache",
+                "HF_HUB_CACHE": "/data/lab416/robotdata/huggingcache/hub"
+            }
+        },
+        {
             "name": "Python Debugger: Current File",
             "type": "debugpy",
             "request": "launch",

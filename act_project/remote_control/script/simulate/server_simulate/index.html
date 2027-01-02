@@ -55,6 +55,15 @@
     .recorditem button.dl:hover { background: #3a4f6b; }
     .recorditem button.where { background: #3a3a3a; }
     .recorditem button.where:hover { background: #4d4d4d; }
+    .recorditem button.ck { background: #2d4d4d; }
+    .recorditem button.ck:hover { background: #3a6b6b; }
+    #recordview { margin-top: 8px; }
+    #recordview input[type=range] { width: 100%; }
+    #recordview img { width: 100%; border: 1px solid #444; margin: 6px 0; }
+    #recordview table { border-collapse: collapse; font-size: 12px; font-family: monospace; width: 100%; }
+    #recordview td, #recordview th { padding: 2px 6px; border-bottom: 1px solid #2a2a2a; text-align: right; }
+    #recordview th { color: #9cdcfe; text-align: left; }
+    .inspect-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 12px; color: #9cdcfe; margin-bottom: 4px; }
     #recordpath { margin: 6px 0; }
     #recordpath .path { display: inline-block; cursor: copy; color: #9cdcfe; word-break: break-all; font-family: monospace; }
     .panel select { width: 100%; box-sizing: border-box; background: #262626; color: #eee; border: 1px solid #444; border-radius: 4px; padding: 5px; }
@@ -128,6 +137,7 @@
         <button onclick="refreshRecords()">刷新列表</button>
         <div id="recordpath" class="muted"></div>
         <div id="recordlist" class="recordlist"></div>
+        <div id="recordview"></div>
       </div>
     </div>
   </div>
@@ -414,6 +424,7 @@
     }
 
     let currentDataset = '';   // 本实例录制写入的数据集目录名
+    let VIEW = null;           // 记录检查页当前展示的帧数据
 
     async function loadDatasets() {
       try {
@@ -469,10 +480,11 @@
           const resultText = invalid ? '无效' : (lostWrite ? '未落盘' : (success ? '成功' : '失败'));
           row.className = `recorditem ${resultClass}`;
           const ts = rec.created_at ? new Date(rec.created_at * 1000).toLocaleString() : '—';
-          // 记录一律可直接复现/定位/导出，跨数据集也能用，不需要先复制过来
+          // 记录一律可直接复现/定位/检查/导出，跨数据集也能用，不需要先复制过来
           const actions = lostWrite ? '' : `
               <button class="replay" onclick="replayRecord('${rec.id}'${foreign ? `,'${dataset}'` : ''})">复现</button>
               <button class="where" onclick="locateRecord('${rec.id}'${foreign ? `,'${dataset}'` : ''})">定位</button>
+              <button class="ck" onclick="inspectRecord('${rec.id}'${foreign ? `,'${dataset}'` : ''})">检查</button>
               <button class="dl" onclick="downloadRecord('${rec.id}'${foreign ? `,'${dataset}'` : ''})">导出</button>`;
           row.innerHTML = `
             <div>
@@ -487,6 +499,43 @@
         count.textContent = '记录总数：—';
         box.innerHTML = '<div class="muted">请求出错</div>';
       }
+    }
+
+    // 检查：逐帧对照腕部画面与 state/action 数值，判断数据集里画面和动作是否同一时刻
+    async function inspectRecord(recordId, dataset) {
+      const box = document.getElementById('recordview');
+      box.innerHTML = '<div class="muted">读取中...</div>';
+      const query = dataset ? `?dataset=${encodeURIComponent(dataset)}` : '';
+      try {
+        const data = await (await fetch(`/records/${encodeURIComponent(recordId)}/inspect${query}`)).json();
+        if (!data.ok) { box.innerHTML = `<div class="muted">读取失败：${escapeHtml(data.reason || '')}</div>`; return; }
+        VIEW = data;
+        box.innerHTML = `
+          <div class="inspect-head">
+            <span>${escapeHtml(data.record_id)} · ${escapeHtml(data.dataset)} · episode ${data.episode_index} · ${data.frames.length} 帧</span>
+            <button class="dl" onclick="document.getElementById('recordview').innerHTML=''; VIEW=null;">关闭</button>
+          </div>
+          <div class="muted">action 与下一帧 state 偏差：均值 ${data.align_mean_deg}° / 最大 ${data.align_max_deg}°（贴近 0 说明同一帧的画面与动作是对齐的）</div>
+          <input id="inspslider" type="range" min="0" max="${Math.max(0, data.frames.length - 1)}" value="0">
+          <div id="inspinfo" class="muted"></div>
+          <div class="inspect-body"><img id="inspimg" alt="wrist"><table id="insptable"></table></div>`;
+        document.getElementById('inspslider').oninput = e => renderInspect(Number(e.target.value));
+        renderInspect(0);
+      } catch (e) {
+        box.innerHTML = '<div class="muted">检查请求出错</div>';
+      }
+    }
+
+    function renderInspect(index) {
+      if (!VIEW) return;
+      const f = VIEW.frames[index];
+      document.getElementById('inspimg').src = 'data:image/jpeg;base64,' + f.img;
+      document.getElementById('inspinfo').textContent = `第 ${index} 帧 · t=${f.t}s`;
+      const rows = [['', 'state', 'action']];
+      for (let j = 0; j < 6; j++) rows.push(['j' + (j + 1), f.state[j] + '°', f.action[j] + '°']);
+      rows.push(['夹爪', f.grip_state + 'mm', f.grip_action + 'mm']);
+      document.getElementById('insptable').innerHTML = rows.map((r, k) => '<tr>' + r.map((c, m) =>
+        (k === 0 || m === 0) ? `<th>${c}</th>` : `<td>${c}</td>`).join('') + '</tr>').join('');
     }
 
     async function importPicked() {

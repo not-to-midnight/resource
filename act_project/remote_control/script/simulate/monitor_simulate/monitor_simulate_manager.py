@@ -698,14 +698,7 @@ class MonitorSimulateManager(BaseService):
         ROOT = self.lerobot_root if dataset is None else _resolve_dataset_dir(dataset)
         if ROOT is None:
             raise KeyError(f"数据集 {dataset} 不存在")
-        ENTRY = self._read_dataset_index(ROOT).get(record_id)
-        if ENTRY is None and not record_id.startswith(EPISODE_PREFIX):
-            raise KeyError(f"记录 {record_id} 不存在")
-        EPISODE_INDEX = (ENTRY or {}).get("episode_index")
-        if EPISODE_INDEX is None and record_id.startswith(EPISODE_PREFIX):
-            EPISODE_INDEX = int(record_id.removeprefix(EPISODE_PREFIX))
-        if EPISODE_INDEX is None:
-            raise ValueError(f"记录 {record_id} 没有对应的数据集 episode")
+        EPISODE_INDEX = self._episode_of(ROOT, record_id)
 
         with self._lerobot_lock:
             META = LeRobotDatasetMetadata(repo_id=LEROBOT_REPO_ID, root=ROOT)
@@ -716,6 +709,81 @@ class MonitorSimulateManager(BaseService):
             "episode_index": int(EPISODE_INDEX),
             "data_file": str(DATA_PATH),
         }
+
+    def inspect_record(self, record_id: str, dataset: Optional[str] = None) -> dict[str, Any]:
+        """逐帧返回画面与 state/action 数值，供网页核对「画面和动作是不是同一时刻」。"""
+        import pandas as pd
+        from lerobot.datasets.lerobot_dataset import LeRobotDatasetMetadata
+
+        from simulate.arm_simulate.arm_actor import GRIPPER_MAX_M
+
+        ROOT = self.lerobot_root if dataset is None else _resolve_dataset_dir(dataset)
+        if ROOT is None:
+            raise KeyError(f"数据集 {dataset} 不存在")
+        EPISODE_INDEX = self._episode_of(ROOT, record_id)
+        with self._lerobot_lock:
+            META = LeRobotDatasetMetadata(repo_id=LEROBOT_REPO_ID, root=ROOT)
+            DATA_PATH = ROOT / META.get_data_file_path(int(EPISODE_INDEX))
+            DATA = pd.read_parquet(DATA_PATH)
+        ROWS = DATA[DATA["episode_index"] == int(EPISODE_INDEX)].sort_values("timestamp").to_dict("records")
+
+        GRIPPER_MAX_MM = GRIPPER_MAX_M * 1000.0
+        FRAMES: list[dict[str, Any]] = []
+        for ROW in ROWS:
+            STATE = np.asarray(ROW[LEROBOT_STATE_KEY], dtype=float).reshape(-1)
+            ACTION = np.asarray(ROW[LEROBOT_ACTION_KEY], dtype=float).reshape(-1)
+            FRAMES.append({
+                "t": round(float(ROW["timestamp"]), 3),
+                "state": [round(float(np.degrees(v)), 1) for v in STATE[:6]],
+                "action": [round(float(np.degrees(v)), 1) for v in ACTION[:6]],
+                "grip_state": round(float(STATE[6]) * GRIPPER_MAX_MM, 1),
+                "grip_action": round(float(ACTION[6]) * GRIPPER_MAX_MM, 1),
+                "img": base64.b64encode(self._shrink_jpeg(self._image_bytes(ROW.get(LEROBOT_IMAGE_KEY), ROOT))).decode("ascii"),
+            })
+        # 位置控制下 action[t] 应与 state[t+1] 基本重合，偏差大说明同一帧的图像与动作没对齐
+        DIFF = [
+            float(np.degrees(np.abs(np.asarray(FRAMES[T]["action"]) - np.asarray(FRAMES[T + 1]["state"]))).max())
+            for T in range(len(FRAMES) - 1)
+        ]
+        return {
+            "record_id": record_id,
+            "dataset": ROOT.name,
+            "episode_index": int(EPISODE_INDEX),
+            "frames": FRAMES,
+            "align_mean_deg": round(float(np.mean(DIFF)), 2) if DIFF else 0.0,
+            "align_max_deg": round(float(np.max(DIFF)), 2) if DIFF else 0.0,
+        }
+
+    @staticmethod
+    def _shrink_jpeg(raw: bytes, max_width: int = 480, quality: int = 70) -> bytes:
+        """检查页用的缩略图：整集几十帧一起传给网页，原图太大拖慢渲染。"""
+        if not raw:
+            return b""
+        try:
+            import io
+
+            from PIL import Image
+
+            IMAGE = Image.open(io.BytesIO(raw)).convert("RGB")
+            if IMAGE.width > max_width:
+                IMAGE = IMAGE.resize((max_width, round(IMAGE.height * max_width / IMAGE.width)))
+            BUFFER = io.BytesIO()
+            IMAGE.save(BUFFER, format="JPEG", quality=quality)
+            return BUFFER.getvalue()
+        except Exception:
+            return raw
+
+    def _episode_of(self, root: Path, record_id: str) -> int:
+        """按记录 id 找它在数据集里的 episode 编号（无索引时用 episode_000123 文件名）。"""
+        ENTRY = self._read_dataset_index(root).get(record_id)
+        if ENTRY is None and not record_id.startswith(EPISODE_PREFIX):
+            raise KeyError(f"记录 {record_id} 不存在")
+        EPISODE_INDEX = (ENTRY or {}).get("episode_index")
+        if EPISODE_INDEX is None and record_id.startswith(EPISODE_PREFIX):
+            EPISODE_INDEX = int(record_id.removeprefix(EPISODE_PREFIX))
+        if EPISODE_INDEX is None:
+            raise ValueError(f"记录 {record_id} 没有对应的数据集 episode")
+        return int(EPISODE_INDEX)
 
     def _load_frames(
         self,

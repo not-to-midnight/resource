@@ -46,6 +46,9 @@ class StreamHandler(BaseHTTPRequestHandler):
         elif path.startswith("/records/") and path.endswith("/path"):
             record_id = path[len("/records/"):-len("/path")]
             self._record_path(record_id)
+        elif path.startswith("/records/") and path.endswith("/inspect"):
+            record_id = path[len("/records/"):-len("/inspect")]
+            self._inspect_record(record_id)
         elif path.endswith("/cube/random"):
             self._randomize_cube()
         elif path.endswith("/cube/state"):
@@ -460,6 +463,18 @@ class StreamHandler(BaseHTTPRequestHandler):
             info = LogicSystem.getInstance().get(MonitorSimulateManager).record_path(record_id, dataset=dataset)
         except (KeyError, ValueError) as e:
             reason = str(e.args[0]) if e.args else str(e)  # KeyError 的 str 会带引号，取原始消息
+            self._send_json({"ok": False, "reason": reason}, 404)
+            return
+        self._send_json({"ok": True, **info})
+
+    def _inspect_record(self, record_id: str) -> None:
+        """逐帧返回画面与 state/action，供网页核对画面和动作是否同一时刻。"""
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        dataset = query.get("dataset", [""])[0].strip() or None
+        try:
+            info = LogicSystem.getInstance().get(MonitorSimulateManager).inspect_record(record_id, dataset=dataset)
+        except (KeyError, ValueError) as e:
+            reason = str(e.args[0]) if e.args else str(e)
             self._send_json({"ok": False, "reason": reason}, 404)
             return
         self._send_json({"ok": True, **info})
